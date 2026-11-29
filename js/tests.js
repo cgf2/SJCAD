@@ -2655,6 +2655,67 @@
           }
         },
         {
+          name: '角度标注：点击位置自动识别四个角度象限',
+          run: function () {
+            const D = global.CADDims;
+            const d = docWith([line(-100, 0, 100, 0), line(0, -100, 0, 100)]);
+            const ids = [d.entities[0].id, d.entities[1].id];
+            const cases = [
+              { a: { x: 50, y: 0 }, b: { x: 0, y: 50 }, mid: 45, ccw: true },
+              { a: { x: 50, y: 0 }, b: { x: 0, y: -50 }, mid: 315, ccw: false },
+              { a: { x: -50, y: 0 }, b: { x: 0, y: 50 }, mid: 135, ccw: false },
+              { a: { x: -50, y: 0 }, b: { x: 0, y: -50 }, mid: 225, ccw: true }
+            ];
+            cases.forEach(function (c, i) {
+              const g = D.angleGeomFor(d, { kind: 'angle', ids: ids, pickA: c.a, pickB: c.b });
+              assert(g && g.sweep > 0, '第 ' + (i + 1) + ' 象限应生成有效角度');
+              near(g.deg, 90, 1e-6, '垂直直线夹角保持 90°');
+              near(Geo.deg(g.mid), c.mid, 1e-6, '角平分线应位于点击侧');
+              assert(g.ccw === c.ccw, '弧线生成方向应匹配目标区域');
+            });
+          }
+        },
+        {
+          name: '角度标注：交互保存点击坐标、自适应位置并可换象限',
+          run: function () {
+            const app = mockApp();
+            app.model.add(line(-200, 0, 200, 0));
+            app.model.add(line(0, -200, 0, 200));
+            app.params.dmode = 'angle';
+            const t = useTool('dim');
+            t.onTap({ x: 100, y: 0 });
+            t.onTap({ x: 0, y: 100 });
+            assert(app.model.dims.length === 1, '两次点击应生成一个角度标注');
+            const dim = app.model.dims[0];
+            near(dim.pickA.x, 100, 1e-9, '应精确保存第一次点击坐标');
+            near(dim.pickB.y, 100, 1e-9, '应精确保存第二次点击坐标');
+            near(dim.offset, Geo.clamp(55, app.worldTol(28), app.worldTol(140)), 1e-9, '标注半径应随点击距离自适应');
+            let g = global.CADDims.angleGeomFor(app.model, dim);
+            near(Geo.deg(g.mid), 45, 1e-6, '初始标注位于第一象限');
+
+            t.onTap({ x: 100, y: 0 });
+            t.onTap({ x: 0, y: -100 });
+            assert(app.model.dims.length === 1, '重复标注同一对直线不应产生重复对象');
+            g = global.CADDims.angleGeomFor(app.model, dim);
+            near(Geo.deg(g.mid), 315, 1e-6, '再次点击应把标注更新到第四象限');
+            assert(app.undo.length === 2, '新建与位置更新均应可撤销');
+          }
+        },
+        {
+          name: '角度标注：尺寸界线扣除原直线覆盖区间避免重叠',
+          run: function () {
+            const D = global.CADDims;
+            let parts = D.angleExtensionParts(line(-50, 0, 50, 0), { x: 0, y: 0 }, 0, 100);
+            assert(parts.length === 1, '原线覆盖范围内不应重复绘制界线');
+            near(parts[0][0], 50, 1e-9); near(parts[0][1], 100, 1e-9);
+            parts = D.angleExtensionParts(line(-50, 0, 50, 0), { x: 0, y: 0 }, 0, 30);
+            assert(parts.length === 0, '界线完全落在原线上时应全部省略');
+            parts = D.angleExtensionParts(line(20, 0, 80, 0), { x: 0, y: 0 }, 0, 100);
+            assert(parts.length === 2, '交点在线段外时仅绘制必要延长段');
+            near(parts[0][1], 20, 1e-9); near(parts[1][0], 80, 1e-9);
+          }
+        },
+        {
           name: '约束求解：平行 / 角度',
           run: function () {
             const C = global.CADConstraints;
@@ -2821,7 +2882,7 @@
         {
           name: '矩形几何、包围盒与拾取',
           run: function () {
-            const r = { type: 'rect', x1: 0, y1: 0, x2: 100, y2: 50, style: 'solid', fill: 'blue' };
+            const r = { type: 'rect', x1: 0, y1: 0, x2: 100, y2: 50, style: 'solid', fill: 'hatch45', hatchDensity: 20, hatchSpacing: 10 };
             assert(Geo.entityPolyline(r).length === 5, '矩形应返回闭合的 5 个点');
             const b = Geo.entityBBox(r);
             near(b.x1, 0); near(b.y1, 0); near(b.x2, 100); near(b.y2, 50);
@@ -2908,17 +2969,17 @@
             const r = app.model.entities[0];
             assert(r.type === 'rect', '类型应为矩形');
             near(r.x2 - r.x1, 120); near(r.y2 - r.y1, 80);
-            assert(r.style === 'solid' && r.fill === 'none', '默认实线无填充');
+            assert(r.style === 'solid' && r.fill === undefined, '矩形仅保留边框样式，不带填充');
 
             app.params.x1 = 10; app.params.y1 = 20;
             app.params.w = 30; app.params.h = 40;
-            app.params.rstyle = 'dashed'; app.params.rfill = 'green';
+            app.params.rstyle = 'dashed';
             t.reset();
             t.applyParams();
             assert(app.model.entities.length === 2, '参数应精确创建一个矩形');
             const r2 = app.model.entities[1];
             near(r2.x1, 10); near(r2.y1, 20); near(r2.x2, 40); near(r2.y2, 60);
-            assert(r2.style === 'dashed' && r2.fill === 'green', '边框与填充应生效');
+            assert(r2.style === 'dashed' && r2.fill === undefined, '边框生效且不写入填充');
           }
         },
         {
@@ -4389,8 +4450,173 @@
       ]
     },
     {
+      name: '线条颜色',
+      cases: [
+        {
+          name: '线条颜色：单条实时修改并驱动实际描边',
+          run: function () {
+            const app = mockApp();
+            const l = app.model.add(line(0, 0, 100, 0));
+            app.model.selected.add(l.id);
+            const res = global.CADTools.applyLineColor('red');
+            assert(res.ok && res.count === 1 && l.color === 'red', '单条线条应立即设为红色');
+            assert(app.undo.length === 1, '变色应写入一条历史记录');
+            const R = Object.create(global.CADRenderer.prototype);
+            R.screen = function (p) { return p; };
+            let strokeColor = '';
+            const noop = function () {};
+            R.ctx = {
+              save: noop, restore: noop, beginPath: noop, moveTo: noop, lineTo: noop,
+              setLineDash: noop, stroke: function () { strokeColor = R.ctx.strokeStyle; },
+              strokeStyle: '', lineWidth: 1, lineCap: '', lineJoin: '', shadowColor: '', shadowBlur: 0
+            };
+            R.strokeEntity(l, '#dbe7f0', 1.6, false);
+            assert(strokeColor === '#ff5f6d', 'Canvas 应使用红色实际描边，实际 ' + strokeColor);
+          }
+        },
+        {
+          name: '线条颜色：多条批量修改且相同颜色不产生空历史',
+          run: function () {
+            const app = mockApp();
+            const a = app.model.add(line(0, 0, 10, 0));
+            const b = app.model.add(line(0, 10, 10, 10));
+            const c = app.model.add(circle(30, 0, 5));
+            [a.id, b.id, c.id].forEach(function (id) { app.model.selected.add(id); });
+            const res = global.CADTools.applyLineColor('green');
+            assert(res.count === 3, '三条选中线条应一次批量变色');
+            assert(a.color === 'green' && b.color === 'green' && c.color === 'green');
+            assert(global.CADTools.lineColorSelectionState().color === 'green', '统一颜色应在选择器中显示');
+            const again = global.CADTools.applyLineColor('green');
+            assert(again.count === 0 && app.undo.length === 1, '重复设置相同颜色不应新增历史');
+            const mirrored = Geo.mirrorEntity(a, { x: 0, y: 0 }, { x: 0, y: 10 });
+            assert(mirrored.color === 'green', '镜像与复制操作应保留颜色');
+          }
+        },
+        {
+          name: '线条颜色：JSON 保存与加载保持一致',
+          run: function () {
+            const app = mockApp();
+            const a = app.model.add(line(0, 0, 10, 0));
+            const b = app.model.add(line(0, 20, 10, 20));
+            app.model.selected.add(a.id); app.model.selected.add(b.id);
+            global.CADTools.applyLineColor('yellow');
+            const saved = JSON.stringify({ version: 1, entities: app.model.entities });
+            const loaded = JSON.parse(saved);
+            const d = new Doc();
+            loaded.entities.forEach(function (e) { delete e.id; d.add(e); });
+            assert(d.entities.length === 2, '加载后图元数量应保持');
+            assert(d.entities[0].color === 'yellow' && d.entities[1].color === 'yellow', '加载后颜色应与保存时一致');
+          }
+        },
+        {
+          name: '线条颜色：撤销与重做恢复正确颜色状态',
+          run: function () {
+            const app = mockApp();
+            const l = app.model.add(line(0, 0, 10, 0));
+            app.model.selected.add(l.id);
+            global.CADTools.applyLineColor('blue');
+            assert(l.color === 'blue');
+            const after = app.model.snapshot();
+            const before = app.undo.pop();
+            app.model.restoreSnapshot(before);
+            assert(!app.model.entities[0].color, '撤销后应恢复默认颜色');
+            app.model.restoreSnapshot(after);
+            assert(app.model.entities[0].color === 'blue', '重做后应恢复蓝色');
+            app.model.selected.add(app.model.entities[0].id);
+            global.CADTools.applyLineColor('red');
+            const red = app.model.snapshot();
+            app.model.restoreSnapshot(app.undo.pop());
+            assert(app.model.entities[0].color === 'blue', '再次撤销应回到蓝色');
+            app.model.restoreSnapshot(red);
+            assert(app.model.entities[0].color === 'red', '再次重做应回到红色');
+          }
+        }
+      ]
+    },
+    {
       name: '填充与平移复制',
       cases: [
+        {
+          name: '填充入口：矩形与多边形无填充，编辑填充仅两种线纹',
+          run: function () {
+            const rectFields = global.CADTools.byId('rect').params();
+            const polyFields = global.CADTools.byId('poly').params();
+            const fillFields = global.CADTools.byId('fill').params();
+            ['rfill', 'rhdensity', 'rhspacing', 'rhsize', 'rhwidth'].forEach(function (k) {
+              assert(!rectFields.some(function (f) { return f.key === k; }), '矩形不得再有填充参数：' + k);
+            });
+            ['pfill', 'phdensity', 'phspacing', 'phsize', 'phwidth'].forEach(function (k) {
+              assert(!polyFields.some(function (f) { return f.key === k; }), '多边形不得再有填充参数：' + k);
+            });
+            const pat = fillFields.find(function (f) { return f.key === 'fpattern'; });
+            assert(pat && pat.options.length === 2, '编辑填充只保留两个模式');
+            assert(pat.options[0].v === 'hatch45' && pat.options[1].v === 'grid', '仅 45° 斜线与网格线');
+            assert(!fillFields.some(function (f) { return f.key === 'fcolor'; }), '编辑填充不得再出现填充色');
+
+            const app = mockApp();
+            const rt = useTool('rect');
+            rt.onTap({ x: 0, y: 0 });
+            rt.onTap({ x: 10, y: 10 });
+            assert(app.model.entities[0].fill === undefined, '矩形创建不应写入填充');
+            const pt = useTool('poly');
+            [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }].forEach(function (p) { pt.onTap(p); });
+            pt._finish();
+            const poly = app.model.entities[1];
+            assert(poly && poly.type === 'poly' && poly.fill === undefined, '多边形创建不应写入填充');
+          }
+        },
+        {
+          name: '线纹渲染：密度、间距、网格大小和线宽真实驱动输出',
+          run: function () {
+            const R = Object.create(global.CADRenderer.prototype);
+            R.app = { view: { scale: 1 } };
+            R.screen = function (p) { return { x: p.x, y: p.y }; };
+            function render(ent) {
+              const rec = { lines: 0, width: 0, clips: 0, strokes: 0, segs: [] };
+              let cur = null;
+              const noop = function () {};
+              R.ctx = {
+                save: noop, restore: noop, beginPath: noop, setLineDash: noop,
+                clip: function () { rec.clips++; },
+                moveTo: function (x, y) { cur = { x: x, y: y }; },
+                lineTo: function (x, y) {
+                  rec.lines++;
+                  if (cur) rec.segs.push([cur, { x: x, y: y }]);
+                  cur = { x: x, y: y };
+                },
+                stroke: function () { rec.strokes++; rec.width = R.ctx.lineWidth; },
+                lineWidth: 1, strokeStyle: '', lineCap: ''
+              };
+              R.fillEntity(ent);
+              return rec;
+            }
+            const rect = { type: 'rect', x1: 0, y1: 0, x2: 100, y2: 80, fill: 'hatch45', hatchDensity: 20, hatchSpacing: 10 };
+            const dense = render(rect);
+            assert(dense.lines > 5 && dense.clips === 1 && dense.strokes === 1, '斜线必须经路径裁剪后绘制');
+            rect.hatchSpacing = 25;
+            const sparse = render(rect);
+            assert(sparse.lines < dense.lines, '增大间距应减少斜线数量');
+            rect.hatchSpacing = 10;
+            rect.hatchDensity = 60;
+            const denser = render(rect);
+            assert(denser.lines > dense.lines, '提高密度应增加斜线数量');
+
+            const grid = { type: 'rect', x1: 0, y1: 0, x2: 100, y2: 80, fill: 'grid', gridSize: 20, gridWidth: 3 };
+            const g1 = render(grid);
+            near(g1.width, 3, 1e-9, '网格线宽参数应直接生效');
+            assert(g1.segs.length > 2, '网格应生成多段线');
+            assert(g1.segs.every(function (s) {
+              return Math.abs(Math.abs(s[1].x - s[0].x) - Math.abs(s[1].y - s[0].y)) < 1e-6;
+            }), '网格填充必须是 45° 斜向网格线');
+            const dirs = g1.segs.map(function (s) { return (s[1].x - s[0].x) * (s[1].y - s[0].y) > 0 ? 1 : -1; });
+            assert(dirs.indexOf(1) >= 0 && dirs.indexOf(-1) >= 0, '应同时包含两组正交的 45° 斜线');
+            grid.gridSize = 10;
+            const g2 = render(grid);
+            assert(g2.lines > g1.lines, '减小网格大小应增加网格线数量');
+            const circleGrid = render({ type: 'circle', c: { x: 0, y: 0 }, r: 50, fill: 'grid', gridSize: 12, gridWidth: 1 });
+            assert(circleGrid.lines > 0 && circleGrid.clips === 1, '圆等其他图形仍按原逻辑支持填充');
+          }
+        },
         {
           name: '填充：规则填充批量应用且可撤销',
           run: function () {
@@ -4404,10 +4630,10 @@
             const t = global.CADTools.byId('fill');
             assert(t && t.cat === 'edit', '填充应位于编辑模块');
             app.params.fmode = 'batch';
-            app.params.fcolor = 'green';
+            app.params.fpattern = 'grid';
             const before = app.model.snapshot();
             t.applyParams();
-            assert(r.fill === 'green' && c.fill === 'green' && p.fill === 'green', '闭合图形应批量填充');
+            assert(r.fill === 'grid' && c.fill === 'grid' && p.fill === 'grid', '闭合图形应批量网格填充');
             assert(!o.fill && !l.fill, '开放轮廓与直线不应填充');
             assert(app.model.selected.size === 5, '批量填充后选择应保持不变');
             assert(app.undo.length === 1, '填充应写入 1 条撤销记录');
@@ -4424,10 +4650,10 @@
             app.model.add({ type: 'poly', closed: false, pts: [{ x: 30, y: 0 }, { x: 40, y: 0 }] });
             const t = global.CADTools.byId('fill');
             app.params.fmode = 'cont';
-            app.params.fcolor = 'purple';
+            app.params.fpattern = 'hatch45';
             app.model.selected.clear();
             t.onTap({ x: 0, y: 0 });
-            assert(r.fill === 'purple', '连续填充应直接生效');
+            assert(r.fill === 'hatch45', '连续斜线填充应直接生效');
             assert(app.model.selected.size === 0, '连续填充不应改变选择');
             const snap = app.model.snapshot();
             t.onTap({ x: 200, y: 200 });
@@ -4448,13 +4674,116 @@
             app.model.selected.add(l.id);
             global.CADTools.byId('group').apply();
             app.params.fmode = 'batch';
-            app.params.fcolor = 'orange';
+            app.params.fpattern = 'grid';
             global.CADTools.byId('fill').applyParams();
             const g = app.model.entities[0];
             assert(g.type === 'group', '组合结构应保留');
-            assert(g.children[0].fill === 'orange', '组合内矩形应填充');
+            assert(g.children[0].fill === 'grid', '组合内矩形应网格填充');
             assert(!g.children[1].fill, '组合内直线不应填充');
             assert(app.toasts[app.toasts.length - 1].indexOf('已填充 1 个') >= 0, '数量按实际填充统计');
+          }
+        },
+        {
+          name: '智能填充：点击封闭区域内部生成填充且可撤销',
+          run: function () {
+            const app = mockApp();
+            app.model.add({ type: 'rect', x1: 0, y1: 0, x2: 20, y2: 10 });
+            const t = global.CADTools.byId('fill');
+            app.params.fmode = 'smart';
+            app.params.fpattern = 'hatch45';
+            const before = app.model.snapshot();
+            t.onTap({ x: 10, y: 5 });
+            assert(app.model.count() === 2, '封闭区域内点击应新增填充区域');
+            const region = app.model.entities[1];
+            assert(region.type === 'region' && region.fill === 'hatch45', '应生成 45° 斜线区域对象');
+            assert(region.loops.length === 1 && region.loops[0].length >= 4, '应保存完整外边界');
+            assert(!app.model.entities[0].fill, '不应改变原始路径的填充属性');
+            assert(app.undo.length === 1, '智能填充应写入撤销记录');
+            app.model.restoreSnapshot(app.undo.pop());
+            assert(app.model.snapshot() === before, '撤销应移除区域并恢复原图');
+          }
+        },
+        {
+          name: '智能填充：非封闭区域不执行任何操作',
+          run: function () {
+            const app = mockApp();
+            app.model.add(line(0, 0, 20, 0));
+            app.model.add(line(20, 0, 20, 10));
+            app.model.add(line(20, 10, 0, 10));
+            app.model.add(line(0, 10, 0, 5));
+            const t = global.CADTools.byId('fill');
+            app.params.fmode = 'smart';
+            const before = app.model.snapshot();
+            t.onTap({ x: 10, y: 5 });
+            t.onTap({ x: 100, y: 100 });
+            assert(app.model.snapshot() === before, '开口或空白区域不应产生任何模型变化');
+            assert(app.undo.length === 0, '拒绝填充时不应新增撤销记录');
+            assert(app.toasts[app.toasts.length - 1].indexOf('未检测到完全封闭') >= 0, '应明确提示非封闭区域');
+          }
+        },
+        {
+          name: '智能填充：多路径嵌套保留孔洞且不会越界',
+          run: function () {
+            const app = mockApp();
+            app.model.add({ type: 'rect', x1: 0, y1: 0, x2: 30, y2: 30 });
+            app.model.add({ type: 'rect', x1: 10, y1: 10, x2: 20, y2: 20 });
+            const t = global.CADTools.byId('fill');
+            app.params.fmode = 'smart';
+            t.onTap({ x: 5, y: 5 });
+            const annulus = app.model.entities[2];
+            assert(annulus && annulus.type === 'region', '外环区域应可填充');
+            assert(annulus.loops.length === 2, '外环与内岛之间应保留一个孔洞');
+            assert(annulus.loops.every(function (loop) {
+              return loop.every(function (q) { return q.x >= -1e-6 && q.x <= 30 + 1e-6 && q.y >= -1e-6 && q.y <= 30 + 1e-6; });
+            }), '填充边界不应超出封闭路径');
+            t.onTap({ x: 15, y: 15 });
+            const island = app.model.entities[3];
+            assert(island && island.loops.length === 1, '点击内岛时只填充最小封闭区域');
+          }
+        },
+        {
+          name: '智能填充：交叉路径自动求交并提取实际封闭面',
+          run: function () {
+            const app = mockApp();
+            app.model.add({ type: 'rect', x1: 0, y1: 0, x2: 10, y2: 10 });
+            app.model.add({ type: 'rect', x1: 5, y1: 0, x2: 15, y2: 10 });
+            const t = global.CADTools.byId('fill');
+            app.params.fmode = 'smart';
+            const left = t._detectRegion({ x: 2.5, y: 5 });
+            const middle = t._detectRegion({ x: 7.5, y: 5 });
+            assert(left && middle, '交叉路径形成的封闭面应可识别');
+            near(left.area, 50, 1e-6, '左侧封闭面面积应为 50');
+            near(middle.area, 50, 1e-6, '中间重叠封闭面面积应为 50');
+          }
+        },
+        {
+          name: '智能填充：圆弧采样边界与开放圆弧判定',
+          run: function () {
+            const app = mockApp();
+            app.model.add(circle(0, 0, 10));
+            const t = global.CADTools.byId('fill');
+            const region = t._detectRegion({ x: 0, y: 0 });
+            assert(region && region.loops.length === 1, '圆内部应识别为封闭区域');
+            near(region.area, Math.PI * 100, 3, '圆面积采样误差应受控');
+            app.model.add(arc(40, 0, 10, 0, Math.PI / 2));
+            assert(!t._detectRegion({ x: 40, y: 0 }), '开放圆弧不应误判为封闭');
+          }
+        },
+        {
+          name: '智能填充：常见复杂画布检测耗时低于 100ms',
+          run: function () {
+            const app = mockApp();
+            for (let x = 0; x < 6; x++) {
+              for (let y = 0; y < 6; y++) {
+                app.model.add({ type: 'rect', x1: x * 20, y1: y * 20, x2: x * 20 + 10, y2: y * 20 + 10 });
+              }
+            }
+            const t = global.CADTools.byId('fill');
+            const started = performance.now();
+            const region = t._detectRegion({ x: 45, y: 45 });
+            const elapsed = performance.now() - started;
+            assert(region && region.loops.length === 1, '复杂画布中仍应识别目标单元格');
+            assert(elapsed < 100, '封闭检测应低于 100ms，实际 ' + elapsed.toFixed(1) + 'ms');
           }
         },
         {

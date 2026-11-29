@@ -1233,13 +1233,6 @@
         {
           key: 'rstyle', type: 'choice', label: '边框', def: 'solid', group: '样式',
           options: [{ v: 'solid', label: '实线' }, { v: 'dashed', label: '虚线' }]
-        },
-        {
-          key: 'rfill', type: 'choice', label: '填充', def: 'none', group: '样式',
-          options: [
-            { v: 'none', label: '无' }, { v: 'blue', label: '蓝' }, { v: 'green', label: '绿' },
-            { v: 'orange', label: '橙' }, { v: 'purple', label: '紫' }
-          ]
         }
       ];
     },
@@ -1248,7 +1241,7 @@
       if (r.x2 - r.x1 < 1e-6 || r.y2 - r.y1 < 1e-6) return null;
       return {
         type: 'rect', x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2,
-        style: App.params.rstyle || 'solid', fill: App.params.rfill || 'none'
+        style: App.params.rstyle || 'solid'
       };
     },
     _commit: function (a, b) {
@@ -1335,13 +1328,6 @@
         {
           key: 'prad', label: '半径', def: 80, group: '边数', positive: true,
           when: function (p) { return String(p.psides) !== '0'; }
-        },
-        {
-          key: 'pfill', type: 'choice', label: '填充', def: 'none', group: '样式',
-          options: [
-            { v: 'none', label: '无' }, { v: 'blue', label: '蓝' }, { v: 'green', label: '绿' },
-            { v: 'orange', label: '橙' }, { v: 'purple', label: '紫' }
-          ]
         }
       ];
     },
@@ -1356,8 +1342,7 @@
       if (!pts || pts.length < 3) return null;
       if (Math.abs(Geo.polyArea(pts)) < 1e-6) return null;
       return {
-        type: 'poly', pts: pts.map(Geo.cloneP), closed: true,
-        fill: App.params.pfill || 'none'
+        type: 'poly', pts: pts.map(Geo.cloneP), closed: true
       };
     },
     _finish: function () {
@@ -1508,7 +1493,7 @@
         const r = Number(App.params.prad);
         const pts = this._regular(this.hover, r, n, 0);
         if (!pts) return;
-        R.previewEntity({ type: 'poly', pts: pts, closed: true, fill: App.params.pfill });
+        R.previewEntity({ type: 'poly', pts: pts, closed: true });
         R.previewMarker(this.hover, n + ' 边形');
         return;
       }
@@ -3572,7 +3557,45 @@
   });
 
   /* ================= 编辑：填充 ================= */
-  const FILL_NAMES = { blue: '蓝色', green: '绿色', orange: '橙色', purple: '紫色' };
+  const PATTERN_NAMES = { hatch45: '45°斜线', grid: '网格线' };
+
+  function patternFields(prefix, fillKey) {
+    function isGrid(p) { return p[fillKey] === 'grid'; }
+    function isHatch(p) { return p[fillKey] !== 'grid'; }
+    return [
+      {
+        key: fillKey, type: 'choice', label: '填充模式', def: 'hatch45', group: '填充',
+        options: [{ v: 'hatch45', label: '45°斜线' }, { v: 'grid', label: '网格线' }]
+      },
+      { key: prefix + 'density', label: '斜线密度%', def: 20, group: '填充', positive: true, when: isHatch },
+      { key: prefix + 'spacing', label: '斜线间距', def: 10, group: '填充', positive: true, when: isHatch },
+      { key: prefix + 'size', label: '网格大小', def: 12, group: '填充', positive: true, when: isGrid },
+      { key: prefix + 'width', label: '网格线宽', def: 1, group: '填充', positive: true, when: isGrid }
+    ];
+  }
+
+  function positiveParam(v, fallback) {
+    const n = Number(v);
+    return isFinite(n) && n > 0 ? n : fallback;
+  }
+
+  function currentPattern(prefix, fillKey) {
+    return {
+      fill: App.params[fillKey] === 'grid' ? 'grid' : 'hatch45',
+      hatchDensity: Math.min(100, positiveParam(App.params[prefix + 'density'], 20)),
+      hatchSpacing: positiveParam(App.params[prefix + 'spacing'], 10),
+      gridSize: positiveParam(App.params[prefix + 'size'], 12),
+      gridWidth: positiveParam(App.params[prefix + 'width'], 1)
+    };
+  }
+
+  function setPattern(ent, pattern) {
+    ent.fill = pattern.fill;
+    ent.hatchDensity = pattern.hatchDensity;
+    ent.hatchSpacing = pattern.hatchSpacing;
+    ent.gridSize = pattern.gridSize;
+    ent.gridWidth = pattern.gridWidth;
+  }
 
   function canFillEnt(ent) {
     if (!ent) return false;
@@ -3582,23 +3605,219 @@
     return false;
   }
 
-  /** 写入填充色；返回实际填充的图形数量（组合对象递归处理） */
-  function applyFill(ent, color) {
+  /** 写入线纹填充；返回实际填充的图形数量（组合对象递归处理） */
+  function applyFill(ent, pattern) {
     if (!ent) return 0;
     if (ent.type === 'group') {
       let n = 0;
-      (ent.children || []).forEach(function (c) { n += applyFill(c, color); });
+      (ent.children || []).forEach(function (c) { n += applyFill(c, pattern); });
       return n;
     }
     if (!canFillEnt(ent)) return 0;
-    ent.fill = color;
+    setPattern(ent, pattern);
     return 1;
+  }
+
+  /* ---------- 智能填充：由路径边网检测点击点所在的封闭面 ---------- */
+  function boundarySegments() {
+    const segs = [];
+    function add(a, b) {
+      if (Geo.dist(a, b) > 1e-8) segs.push({ a: Geo.cloneP(a), b: Geo.cloneP(b) });
+    }
+    function chain(pts, closed) {
+      if (!pts || pts.length < 2) return;
+      const count = closed ? pts.length : pts.length - 1;
+      for (let i = 0; i < count; i++) add(pts[i], pts[(i + 1) % pts.length]);
+    }
+    App.model.allEntities().forEach(function (e) {
+      if (e.type === 'group' || e.type === 'region' || e.type === 'point') return;
+      if (e.type === 'line') add(e.p1, e.p2);
+      else if (e.type === 'rect') chain(Geo.rectPoints(e), true);
+      else if (e.type === 'poly') chain(e.pts, e.closed !== false);
+      else if (e.type === 'spline') chain(Geo.splinePolyline(e, 48), !!e.closed);
+      else if (e.type === 'circle' || e.type === 'arc') chain(Geo.entityPolyline(e, 48), false);
+    });
+    return segs;
+  }
+
+  function splitBoundarySegments(segs) {
+    const cuts = segs.map(function () { return [0, 1]; });
+    function cross(a, b) { return a.x * b.y - a.y * b.x; }
+    for (let i = 0; i < segs.length; i++) {
+      const a = segs[i], r = { x: a.b.x - a.a.x, y: a.b.y - a.a.y };
+      for (let j = i + 1; j < segs.length; j++) {
+        const b = segs[j];
+        const minAx = Math.min(a.a.x, a.b.x), maxAx = Math.max(a.a.x, a.b.x);
+        const minBx = Math.min(b.a.x, b.b.x), maxBx = Math.max(b.a.x, b.b.x);
+        if (maxAx < minBx - 1e-9 || maxBx < minAx - 1e-9 ||
+          Math.max(a.a.y, a.b.y) < Math.min(b.a.y, b.b.y) - 1e-9 ||
+          Math.max(b.a.y, b.b.y) < Math.min(a.a.y, a.b.y) - 1e-9) continue;
+        const s = { x: b.b.x - b.a.x, y: b.b.y - b.a.y };
+        const den = cross(r, s);
+        const qp = { x: b.a.x - a.a.x, y: b.a.y - a.a.y };
+        if (Math.abs(den) > 1e-12) {
+          const t = cross(qp, s) / den, u = cross(qp, r) / den;
+          if (t >= -1e-9 && t <= 1 + 1e-9 && u >= -1e-9 && u <= 1 + 1e-9) {
+            cuts[i].push(Math.max(0, Math.min(1, t)));
+            cuts[j].push(Math.max(0, Math.min(1, u)));
+          }
+        } else if (Math.abs(cross(qp, r)) < 1e-8) {
+          // 共线重叠 / T 形接头：把对方端点投影为本段切点
+          [b.a, b.b].forEach(function (q) {
+            const L2 = r.x * r.x + r.y * r.y;
+            if (L2 < 1e-16) return;
+            const t = ((q.x - a.a.x) * r.x + (q.y - a.a.y) * r.y) / L2;
+            if (t > 1e-9 && t < 1 - 1e-9) {
+              const x = a.a.x + r.x * t, y = a.a.y + r.y * t;
+              if (Geo.dist({ x: x, y: y }, q) < 1e-7) cuts[i].push(t);
+            }
+          });
+          [a.a, a.b].forEach(function (q) {
+            const L2 = s.x * s.x + s.y * s.y;
+            if (L2 < 1e-16) return;
+            const t = ((q.x - b.a.x) * s.x + (q.y - b.a.y) * s.y) / L2;
+            if (t > 1e-9 && t < 1 - 1e-9) {
+              const x = b.a.x + s.x * t, y = b.a.y + s.y * t;
+              if (Geo.dist({ x: x, y: y }, q) < 1e-7) cuts[j].push(t);
+            }
+          });
+        }
+      }
+    }
+    const out = [];
+    segs.forEach(function (seg, i) {
+      const list = cuts[i].sort(function (a, b) { return a - b; });
+      let lastT = 0, last = seg.a;
+      for (let k = 1; k < list.length; k++) {
+        const t = list[k];
+        if (t - lastT < 1e-8) continue;
+        const q = {
+          x: seg.a.x + (seg.b.x - seg.a.x) * t,
+          y: seg.a.y + (seg.b.y - seg.a.y) * t
+        };
+        if (Geo.dist(last, q) > 1e-7) out.push({ a: last, b: q });
+        last = q;
+        lastT = t;
+      }
+    });
+    return out;
+  }
+
+  function pointInLoop(p, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i], b = pts[j];
+      if ((a.y > p.y) !== (b.y > p.y) &&
+        p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+    }
+    return inside;
+  }
+
+  function detectClosedRegion(click) {
+    const pieces = splitBoundarySegments(boundarySegments());
+    if (!pieces.length) return null;
+    const nodes = [], nodeMap = Object.create(null), edgeMap = Object.create(null), links = [];
+    function nodeOf(p) {
+      const key = Math.round(p.x / 1e-6) + ',' + Math.round(p.y / 1e-6);
+      if (nodeMap[key] != null) return nodeMap[key];
+      const id = nodes.length;
+      nodes.push({ x: p.x, y: p.y });
+      nodeMap[key] = id;
+      return id;
+    }
+    pieces.forEach(function (s) {
+      const u = nodeOf(s.a), v = nodeOf(s.b);
+      if (u === v) return;
+      const key = Math.min(u, v) + ':' + Math.max(u, v);
+      if (edgeMap[key]) return;
+      edgeMap[key] = true;
+      links.push({ u: u, v: v });
+    });
+    // 去掉悬垂支路，剩余边网中的每个面都为完整闭合法边界
+    const degree = nodes.map(function () { return 0; });
+    const alive = links.map(function () { return true; });
+    links.forEach(function (e) { degree[e.u]++; degree[e.v]++; });
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = 0; i < links.length; i++) {
+        if (!alive[i]) continue;
+        const e = links[i];
+        if (degree[e.u] > 1 && degree[e.v] > 1) continue;
+        alive[i] = false;
+        degree[e.u]--;
+        degree[e.v]--;
+        changed = true;
+      }
+    }
+    const adj = nodes.map(function () { return []; });
+    links.forEach(function (e, i) {
+      if (!alive[i]) return;
+      adj[e.u].push({ to: e.v, edge: i, angle: Math.atan2(nodes[e.v].y - nodes[e.u].y, nodes[e.v].x - nodes[e.u].x) });
+      adj[e.v].push({ to: e.u, edge: i, angle: Math.atan2(nodes[e.u].y - nodes[e.v].y, nodes[e.u].x - nodes[e.v].x) });
+    });
+    adj.forEach(function (list) { list.sort(function (a, b) { return a.angle - b.angle; }); });
+    function nextDir(dir) {
+      const ei = dir >> 1, e = links[ei];
+      const from = (dir & 1) ? e.v : e.u;
+      const at = (dir & 1) ? e.u : e.v;
+      const list = adj[at];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].edge === ei && list[i].to === from) {
+          const nx = list[(i - 1 + list.length) % list.length];
+          return nx.edge * 2 + (links[nx.edge].u === at ? 0 : 1);
+        }
+      }
+      return -1;
+    }
+    const seen = links.map(function () { return [false, false]; });
+    const loops = [];
+    for (let d = 0; d < links.length * 2; d++) {
+      if (seen[d >> 1][d & 1]) continue;
+      const path = [];
+      let cur = d, steps = 0, valid = true;
+      do {
+        if (++steps > links.length * 2 + 2 || cur < 0) { valid = false; break; }
+        seen[cur >> 1][cur & 1] = true;
+        const e = links[cur >> 1];
+        path.push(nodes[(cur & 1) ? e.v : e.u]);
+        cur = nextDir(cur);
+      } while (cur !== d);
+      if (!valid || path.length < 3) continue;
+      const area = Geo.polyArea(path);
+      if (area <= 1e-8) continue; // 逆时针有界面；顺时针为无界外面
+      let cx = 0, cy = 0;
+      path.forEach(function (q) { cx += q.x; cy += q.y; });
+      const p0 = path[0];
+      loops.push({
+        pts: path.map(Geo.cloneP), area: area,
+        probe: { x: p0.x * 0.999 + cx / path.length * 0.001, y: p0.y * 0.999 + cy / path.length * 0.001 },
+        parent: -1
+      });
+    }
+    loops.sort(function (a, b) { return a.area - b.area; });
+    // 建立嵌套父子关系：仅直接子环作为孔洞，避免把更深层独立区域误填
+    loops.forEach(function (l, i) {
+      for (let j = i + 1; j < loops.length; j++) {
+        if (pointInLoop(l.probe, loops[j].pts)) { l.parent = j; break; }
+      }
+    });
+    let primary = -1;
+    for (let i = 0; i < loops.length; i++) {
+      if (pointInLoop(click, loops[i].pts)) { primary = i; break; }
+    }
+    if (primary < 0) return null;
+    const result = [loops[primary].pts];
+    loops.forEach(function (l) { if (l.parent === primary) result.push(l.pts); });
+    return { loops: result, area: loops[primary].area };
   }
 
   const fillTool = baseTool({
     id: 'fill', name: '填充', cat: 'edit', icon: '▨', dragType: 'pan',
-    _color: function () { return App.params.fcolor || 'blue'; },
+    _pattern: function () { return currentPattern('f', 'fpattern'); },
+    _detectRegion: detectClosedRegion,
     prompt: function () {
+      if (App.params.fmode === 'smart') return '智能填充：点击封闭区域内部，自动识别边界并填充';
       if (App.params.fmode === 'cont') return '连续填充：点按矩形 / 圆 / 闭合轮廓即可填充，可连续点按';
       const n = App.model.selected.size;
       return n ? '规则填充：已选 ' + n + ' 个，点“确定”批量填充' : '规则填充：先选中图形，再点“确定”批量填充';
@@ -3606,25 +3825,36 @@
     params: function () {
       return [
         {
-          key: 'fmode', type: 'choice', label: '填充模式', def: 'batch', group: '填充', apply: true,
-          options: [{ v: 'batch', label: '规则填充' }, { v: 'cont', label: '连续填充' }]
-        },
-        {
-          key: 'fcolor', type: 'choice', label: '填充色', def: 'blue', group: '填充',
+          key: 'fmode', type: 'choice', label: '操作方式', def: 'batch', group: '填充', apply: true,
           options: [
-            { v: 'blue', label: '蓝色' }, { v: 'green', label: '绿色' },
-            { v: 'orange', label: '橙色' }, { v: 'purple', label: '紫色' }
+            { v: 'batch', label: '规则填充' }, { v: 'cont', label: '连续填充' },
+            { v: 'smart', label: '智能填充' }
           ]
         }
-      ];
+      ].concat(patternFields('f', 'fpattern'));
     },
     onTap: function (p) {
+      if (App.params.fmode === 'smart') {
+        const started = performance.now();
+        const region = detectClosedRegion(p);
+        if (!region) { App.toast('未检测到完全封闭的区域，未执行填充'); return; }
+        const pattern = this._pattern();
+        App.begin();
+        const regionEnt = { type: 'region', loops: region.loops };
+        setPattern(regionEnt, pattern);
+        App.model.add(regionEnt);
+        App.end();
+        App.afterSelectionChange();
+        App.toast('已智能填充 1 个封闭区域（' + PATTERN_NAMES[pattern.fill] + '，' +
+          Math.round(performance.now() - started) + 'ms）');
+        return;
+      }
       if (App.params.fmode !== 'cont') return;
       const e = App.pick(p);
       if (!e) { App.toast('请点按图形边缘进行填充'); return; }
-      const color = this._color();
+      const pattern = this._pattern();
       App.begin();
-      const n = applyFill(e, color);
+      const n = applyFill(e, pattern);
       if (!n) {
         App.abort();
         App.toast('该图形不支持填充（仅矩形 / 圆 / 闭合轮廓 / 闭合样条）');
@@ -3632,15 +3862,15 @@
       }
       App.end();
       App.afterSelectionChange();
-      App.toast('已填充 ' + n + ' 个图形（' + (FILL_NAMES[color] || color) + '）');
+      App.toast('已填充 ' + n + ' 个图形（' + PATTERN_NAMES[pattern.fill] + '）');
     },
     applyParams: function () {
       const list = App.model.selectedEntities();
       if (!list.length) { App.toast('请先选中要填充的图形'); return; }
-      const color = this._color();
+      const pattern = this._pattern();
       App.begin();
       let n = 0;
-      list.forEach(function (e) { n += applyFill(e, color); });
+      list.forEach(function (e) { n += applyFill(e, pattern); });
       if (!n) {
         App.abort();
         App.toast('所选图形不支持填充（仅矩形 / 圆 / 闭合轮廓 / 闭合样条）');
@@ -3649,7 +3879,7 @@
       App.end();
       App.afterSelectionChange();
       App.updatePrompt();
-      App.toast('已填充 ' + n + ' 个图形（' + (FILL_NAMES[color] || color) + '）');
+      App.toast('已填充 ' + n + ' 个图形（' + PATTERN_NAMES[pattern.fill] + '）');
     }
   });
 
@@ -4080,6 +4310,7 @@
     },
     reset: function () {
       this.picks = [];
+      this.pickPts = [];
       this.hoverEnt = null;
       this.band = null;
     },
@@ -4131,6 +4362,7 @@
       if (e.type === 'line') {
         if (!this.picks.length) {
           this.picks = [e.id];
+          this.pickPts = [Geo.cloneP(p)];
           App.toast('已选择直线：再点一条直线自动标注距离 / 角度，或点按空白处创建线性标注');
           App.updatePrompt();
           App.refresh();
@@ -4152,8 +4384,9 @@
           App.refresh();
           return;
         }
+        const firstPick = this.pickPts && this.pickPts[0];
         this.reset();
-        this._createAngle(a.id, e.id);
+        this._createAngle(a.id, e.id, firstPick, p);
         return;
       }
       // 圆 / 圆弧：直接生成直径 / 半径标注，但不自动弹出信息框
@@ -4184,24 +4417,41 @@
       App.end();
       App.toast('已生成线性尺寸');
     },
-    /** 为两条非平行直线创建角度标注 */
-    _createAngle: function (idA, idB) {
+    /** 为两条非平行直线创建角度标注；点击坐标决定目标象限与弧线位置 */
+    _createAngle: function (idA, idB, pickA, pickB) {
       const D = global.CADDims;
       if (!D) return;
       const exist = D.findAngleFor(App.model, idA, idB);
-      if (exist) {
+      if (exist && (!pickA || !pickB)) {
         App.toast('已存在该角度标注，可点按其数值修改');
         App.refresh();
         return;
       }
       const draft = { kind: 'angle', ids: [idA, idB] };
+      if (pickA && pickB) {
+        draft.pickA = Geo.cloneP(pickA);
+        draft.pickB = Geo.cloneP(pickB);
+      }
       const g = D.angleGeomFor(App.model, draft);
       if (!g) { App.toast('两条直线没有有效交点，无法测量角度'); App.refresh(); return; }
-      App.begin();
       draft.offset = App.worldTol(46);
-      App.model.addDim(draft);
-      App.end();
-      App.toast('已生成角度标注 ' + fmt(g.deg) + '°');
+      const a = App.model.findById(idA), b = App.model.findById(idB);
+      if (pickA && pickB && a && b && a.type === 'line' && b.type === 'line') {
+        const near = Math.min(Geo.dist(pickA, g.v), Geo.dist(pickB, g.v));
+        draft.offset = Geo.clamp(near * 0.55, App.worldTol(28), App.worldTol(140));
+      }
+      App.begin();
+      if (exist) {
+        exist.pickA = draft.pickA;
+        exist.pickB = draft.pickB;
+        exist.offset = draft.offset;
+        App.end();
+        App.toast('已更新角度标注位置 ' + fmt(g.deg) + '°');
+      } else {
+        App.model.addDim(draft);
+        App.end();
+        App.toast('已生成角度标注 ' + fmt(g.deg) + '°');
+      }
       App.refresh();
     },
     /** 角度标注：依次点选两条直线 / 圆弧 */
@@ -4215,6 +4465,7 @@
       }
       if (!this.picks.length) {
         this.picks = [e.id];
+        this.pickPts = [Geo.cloneP(p)];
         App.toast('已选择第一个图形，请点按第二个相交图形');
         App.updatePrompt();
         App.refresh();
@@ -4222,8 +4473,9 @@
       }
       if (this.picks[0] === e.id) { App.toast('请点按另一个图形'); return; }
       const idA = this.picks[0];
+      const firstPick = this.pickPts && this.pickPts[0];
       this.reset();
-      this._createAngle(idA, e.id);
+      this._createAngle(idA, e.id, firstPick, p);
       App.updatePrompt();
       App.refresh();
     },
@@ -5409,6 +5661,42 @@
     panTool
   ];
 
+  /* ---------- 选中线条颜色：颜色选择按钮弹层 ---------- */
+  const LINE_COLOR_NAMES = { red: '红色', green: '绿色', yellow: '黄色', blue: '蓝色' };
+  function collectColorTargets(list) {
+    const out = [];
+    (list || []).forEach(function (e) {
+      if (!e) return;
+      if (e.type === 'group') out.push.apply(out, collectColorTargets(e.children || []));
+      else if (e.type !== 'region') out.push(e);
+    });
+    return out;
+  }
+  function lineColorSelectionState() {
+    const targets = collectColorTargets(App.model.selectedEntities());
+    let color = targets.length && targets[0].color || '';
+    for (let i = 1; i < targets.length; i++) {
+      if ((targets[i].color || '') !== color) { color = ''; break; }
+    }
+    return { count: targets.length, color: color };
+  }
+  function applySelectedLineColor(color) {
+    if (!LINE_COLOR_NAMES[color]) return { ok: false, error: '不支持的颜色' };
+    const targets = collectColorTargets(App.model.selectedEntities());
+    if (!targets.length) { App.toast('请先选中要修改颜色的线条'); return { ok: false, count: 0 }; }
+    const changed = targets.filter(function (e) { return e.color !== color; });
+    if (!changed.length) {
+      App.toast('选中线条已是' + LINE_COLOR_NAMES[color]);
+      return { ok: true, count: 0 };
+    }
+    App.begin();
+    changed.forEach(function (e) { e.color = color; });
+    App.end();
+    App.afterSelectionChange();
+    App.toast('已将 ' + changed.length + ' 个线条设为' + LINE_COLOR_NAMES[color]);
+    return { ok: true, count: changed.length };
+  }
+
   global.CADTools = {
     init: function (app) { App = app; },
     app: function () { return App; },
@@ -5417,6 +5705,8 @@
       for (let i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
       return null;
     },
-    panTool: panTool
+    panTool: panTool,
+    lineColorSelectionState: lineColorSelectionState,
+    applyLineColor: applySelectedLineColor
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -296,6 +296,23 @@ html, body {
   white-space: nowrap;
 }
 .param-apply:active { filter: brightness(.9); }
+/* ============ 折叠行下方 · 单行核心输入 ============ */
+.param-core-row {
+  flex: 1 1 100%;
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+.param-core-row .param-field { flex: 1; min-width: 0; }
+.param-core-row .param-field label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.param-core-row .param-apply {
+  flex: 0 0 auto;
+  padding: 0 10px;
+}
 
 /* ============ 右侧视图按钮 ============ */
 #viewDock {
@@ -328,24 +345,30 @@ html, body {
 }
 .vbtn-cancel:active { background: rgba(255, 95, 109, .16); border-color: rgba(255, 95, 109, .8); color: #ffd0d5; }
 
-/* ============ 选中条 ============ */
-.sel-bar {
-  position: absolute;
-  left: 10px; right: 74px;
-  bottom: calc(var(--dock-h) + env(safe-area-inset-bottom) + 14px);
-  z-index: 8;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+/* ============ 颜色选择弹层 ============ */
+.color-pop {
+  position: fixed;
+  z-index: 60;
+  min-width: 178px;
+  padding: 10px 12px 8px;
   border-radius: 12px;
-  background: var(--panel);
   border: 1px solid var(--border);
-  backdrop-filter: blur(8px);
-  font-size: 12.5px;
-  color: var(--muted);
+  background: rgba(18, 26, 36, 0.98);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .45);
 }
-.sel-bar span { flex: 1; }
+.color-pop-head { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.color-pop-row { display: flex; gap: 8px; }
+.color-pop-tip { font-size: 11px; color: var(--muted); margin-top: 8px; }
+.color-option {
+  width: 28px; height: 28px; padding: 0;
+  border-radius: 7px; border: 1px solid rgba(255,255,255,.22);
+  color: #091018; font-size: 11px; font-weight: 700;
+}
+.color-option.active { outline: 2px solid #fff; outline-offset: 1px; box-shadow: 0 0 0 3px rgba(55,200,255,.35); }
+.color-red { background: #ff5f6d; }
+.color-green { background: #42d77d; }
+.color-yellow { background: #ffd54a; }
+.color-blue { background: #4aa8ff; }
 .mini {
   height: 32px;
   padding: 0 12px;

@@ -35,8 +35,17 @@
     return u ? { x: -u.y, y: u.x } : null;
   }
 
-  /** 直线从交点指向线段远端的方向 */
-  function lineRay(e, v) {
+  /** 直线从交点指向点击侧端点；无点击信息时保持原有的远端规则 */
+  function lineRay(e, v, pick) {
+    if (pick) {
+      const u1 = unit(Geo.sub(e.p1, v)), u2 = unit(Geo.sub(e.p2, v));
+      if (u1 && u2) {
+        const q = Geo.sub(pick, v);
+        const s1 = q.x * u1.x + q.y * u1.y;
+        const s2 = q.x * u2.x + q.y * u2.y;
+        if (Math.abs(s1 - s2) > 1e-9) return s1 > s2 ? u1 : u2;
+      }
+    }
     const d1 = Geo.dist(v, e.p1), d2 = Geo.dist(v, e.p2);
     let target = d1 >= d2 ? e.p1 : e.p2;
     if (d1 < 1e-9 && d2 > 1e-9) target = e.p2;
@@ -44,14 +53,14 @@
     return unit(Geo.sub(target, v));
   }
 
-  /** 两条直线 / 圆弧在交点处的夹角几何：顶点、两条射线方向、较小夹角 */
-  function angleAtEntities(a, b) {
+  /** 两条直线 / 圆弧在交点处的夹角几何：顶点、点击侧射线方向、目标夹角 */
+  function angleAtEntities(a, b, pickA, pickB) {
     let v = null, d1 = null, d2 = null;
     if (a.type === 'line' && b.type === 'line') {
       v = Geo.lineIntersectInfinite(a.p1, a.p2, b.p1, b.p2);
       if (!v) return null;
-      d1 = lineRay(a, v);
-      d2 = lineRay(b, v);
+      d1 = lineRay(a, v, pickA);
+      d2 = lineRay(b, v, pickB);
     } else if (a.type === 'line' || b.type === 'line') {
       const line = a.type === 'line' ? a : b;
       const cir = a.type === 'line' ? b : a;
@@ -89,7 +98,11 @@
     let ccw = true, sweep = diff;
     if (diff > Math.PI) { ccw = false; sweep = Geo.TAU - diff; }
     if (sweep < 1e-6) return null;
-    return { v: v, a1: aa, a2: ab, sweep: sweep, ccw: ccw, deg: Geo.deg(sweep) };
+    const mid = ccw ? aa + sweep / 2 : aa - sweep / 2;
+    return {
+      v: v, a1: aa, a2: ab, sweep: sweep, ccw: ccw, deg: Geo.deg(sweep),
+      mid: Geo.normAngle(mid), rayA: d1, rayB: d2
+    };
   }
 
   /** 角度标注的实时几何（标注 id 变化时重新计算） */
@@ -98,7 +111,22 @@
     const a = model.findById(dim.ids[0]);
     const b = model.findById(dim.ids[1]);
     if (!a || !b) return null;
-    return angleAtEntities(a, b);
+    return angleAtEntities(a, b, dim.pickA, dim.pickB);
+  }
+
+  /**
+   * 角度界线在 [0, ext] 内需要绘制的部分，扣除原直线段已经覆盖的区间，
+   * 避免尺寸界线与图形线条重复叠加。
+   */
+  function angleExtensionParts(ent, v, ang, ext) {
+    if (!ent || ent.type !== 'line') return [[0, ext]];
+    const d = { x: Math.cos(ang), y: Math.sin(ang) };
+    const t1 = (ent.p1.x - v.x) * d.x + (ent.p1.y - v.y) * d.y;
+    const t2 = (ent.p2.x - v.x) * d.x + (ent.p2.y - v.y) * d.y;
+    const lo = Math.min(t1, t2), hi = Math.max(t1, t2), out = [];
+    if (lo > 1e-7) out.push([0, Math.min(lo, ext)]);
+    if (hi < ext - 1e-7) out.push([Math.max(0, hi), ext]);
+    return out.filter(function (s) { return s[1] - s[0] > 1e-7; });
   }
 
   /* ================= 平行距离标注 ================= */
@@ -231,6 +259,7 @@
       return null;
     },
     angleGeomFor: angleGeomFor,
+    angleExtensionParts: angleExtensionParts,
     circleGeomFor: circleGeomFor,
     parallelGeomFor: parallelGeomFor,
     parallelCheck: parallelCheck,
@@ -748,14 +777,21 @@
     const hot = isHot(app, dim);
     const v = R.screen(g.v);
     const ext = rad + 10 / scale;
-    const e1 = R.screen(Geo.polar(g.v, ext, g.a1));
-    const e2 = R.screen(Geo.polar(g.v, ext, g.a2));
+    const entA = app.model.findById(dim.ids[0]);
+    const entB = app.model.findById(dim.ids[1]);
 
     ctx.save();
     setDimStroke(ctx, hot);
     ctx.beginPath();
-    ctx.moveTo(v.x, v.y); ctx.lineTo(e1.x, e1.y);
-    ctx.moveTo(v.x, v.y); ctx.lineTo(e2.x, e2.y);
+    [[entA, g.a1], [entB, g.a2]].forEach(function (item) {
+      const parts = angleExtensionParts(item[0], g.v, item[1], ext);
+      parts.forEach(function (seg) {
+        const a = R.screen(Geo.polar(g.v, seg[0], item[1]));
+        const b = R.screen(Geo.polar(g.v, seg[1], item[1]));
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      });
+    });
     ctx.stroke();
 
     const rPx = rad * scale;
@@ -786,8 +822,9 @@
     }
     recordLine(dim, segs);
 
-    const midAng = g.ccw ? g.a1 + g.sweep / 2 : g.a1 - g.sweep / 2;
-    const lp = R.screen(Geo.polar(g.v, rad + 14 / scale, midAng));
+    const midAng = g.mid != null ? g.mid : (g.ccw ? g.a1 + g.sweep / 2 : g.a1 - g.sweep / 2);
+    const labelGap = g.sweep < Math.PI / 6 ? 24 : 14;
+    const lp = R.screen(Geo.polar(g.v, rad + labelGap / scale, midAng));
     drawDimLabel(R, app, dim, { x: lp.x + 6, y: lp.y - 4 }, fmt(g.deg) + '°', 0);
   }
 

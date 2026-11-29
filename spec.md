@@ -94,7 +94,7 @@ function ungroupCandidate() {
 - `EXT_HIDE_EDIT` 增加：`{ group: true, ungroup: true }`。
 - `updateToolChips()`：对每个 chip 取 `Tools.byId(id)`，若 `typeof t.enabled === 'function' && !t.enabled()` → `chip.disabled = true` + `classList.add('disabled')`，否则清除。`active` 逻辑不变。
 - `App.setTool(id)`：在 `if (!next) return;` 之后增加条件守卫——工具存在 `enabled()` 且返回 false 时 `App.toast('未满足「' + next.name + '」的触发条件：…')` 并 `return`（不切换工具）。
-- `App.afterSelectionChange()`：先调用 `updateToolChips()`，再 `updateSelBar()` + `refresh()`，使按钮置灰状态随选择 / 撤销 / 框选实时同步。
+- `App.afterSelectionChange()`：先调用 `updateToolChips()`，再同步颜色面板状态并 `refresh()`，使按钮置灰状态随选择 / 撤销 / 框选实时同步。
 - 其它（undo/redo、ext 开关、渲染循环）不改。
 
 ### 3.6 `css/app.css`

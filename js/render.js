@@ -16,6 +16,10 @@
     text: '#dbe7f0'
   };
 
+  const LINE_COLORS = {
+    red: '#ff5f6d', green: '#42d77d', yellow: '#ffd54a', blue: '#4aa8ff'
+  };
+
   const FILLS = {
     blue: 'rgba(55, 200, 255, 0.15)',
     green: 'rgba(64, 220, 150, 0.15)',
@@ -82,7 +86,9 @@
     // 选中高亮
     app.model.entities.forEach(function (e) {
       if (!app.model.selected.has(e.id)) return;
-      this.strokeEntity(e, COLORS.selected, 2.4, true);
+      // 青色光晕表示选择状态，线条本体仍实时显示自定义颜色
+      this.strokeEntity(e, COLORS.selected, 4.0, true, true);
+      this.strokeEntity(e, COLORS.selected, 1.8, false);
     }, this);
 
     // 尺寸标注
@@ -165,6 +171,18 @@
   Renderer.prototype.pathEntity = function (ent) {
     const ctx = this.ctx;
     ctx.beginPath();
+    if (ent.type === 'region') {
+      const loops = ent.loops || [];
+      if (!loops.length) return false;
+      loops.forEach(function (loop) {
+        loop.forEach(function (q, i) {
+          const s = this.screen(q);
+          if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+        }, this);
+        ctx.closePath();
+      }, this);
+      return true;
+    }
     if (ent.type === 'line') {
       const a = this.screen(ent.p1), b = this.screen(ent.p2);
       ctx.moveTo(a.x, a.y);
@@ -223,20 +241,88 @@
 
   Renderer.prototype.fillEntity = function (ent) {
     if (!ent.fill || ent.fill === 'none') return;
-    const color = FILLS[ent.fill];
-    if (!color) return;
     const ctx = this.ctx;
+    const color = FILLS[ent.fill];
+    // 旧文档中的纯色仅作兼容渲染；新建与编辑只提供两种线纹填充
+    if (color) {
+      ctx.save();
+      ctx.fillStyle = color;
+      if (ent.type === 'region') ctx.fill('evenodd');
+      else ctx.fill();
+      ctx.restore();
+      return;
+    }
+    if (ent.fill !== 'hatch45' && ent.fill !== 'grid') return;
+    const bbox = Geo.entityBBox(ent);
+    if (!bbox) return;
+    const p1 = this.screen({ x: bbox.x1, y: bbox.y1 });
+    const p2 = this.screen({ x: bbox.x2, y: bbox.y2 });
+    const left = Math.min(p1.x, p2.x) - 2, right = Math.max(p1.x, p2.x) + 2;
+    const top = Math.min(p1.y, p2.y) - 2, bottom = Math.max(p1.y, p2.y) + 2;
+    const scale = this.app.view.scale || 1;
+    const lines = [];
+    let lineWidth = 1;
+    if (ent.fill === 'hatch45') {
+      const density = Math.min(100, Math.max(1, Number(ent.hatchDensity) || 20));
+      // 20% 为标准密度：密度越高线数越多；间距独立控制基准距离
+      const spacing = Math.max(2, Math.max(0.1, Number(ent.hatchSpacing) || 10) * (20 / density) * scale);
+      lineWidth = 1;
+      // 世界坐标 45° 映射到屏幕后为 y=-x+b，即 x+y=常数
+      const minC = left + top, maxC = right + bottom;
+      let start = minC;
+      if (maxC - minC < spacing) start = (minC + maxC) / 2;
+      for (let c = start; c <= maxC + 1e-6; c += spacing) {
+        lines.push([{ x: left, y: c - left }, { x: right, y: c - right }]);
+      }
+    } else {
+      const size = Math.max(2, Math.max(0.1, Number(ent.gridSize) || 12) * scale);
+      lineWidth = Math.min(20, Math.max(0.2, Number(ent.gridWidth) || 1));
+      // 45° 斜向网格：两组正交的对角线，间距 / 线宽沿用原网格参数
+      function pushDiagonal(c, slope) {
+        const pts = [];
+        function add(x, y) {
+          if (x < left - 1e-6 || x > right + 1e-6 || y < top - 1e-6 || y > bottom + 1e-6) return;
+          for (let i = 0; i < pts.length; i++) {
+            if (Math.abs(pts[i].x - x) < 1e-6 && Math.abs(pts[i].y - y) < 1e-6) return;
+          }
+          pts.push({ x: x, y: y });
+        }
+        if (slope > 0) {
+          add(left, left + c); add(right, right + c); add(top - c, top); add(bottom - c, bottom);
+        } else {
+          add(left, c - left); add(right, c - right); add(c - top, top); add(c - bottom, bottom);
+        }
+        if (pts.length >= 2) lines.push([pts[0], pts[1]]);
+      }
+      [[1, left - bottom, right - top], [-1, left + top, right + bottom]].forEach(function (fam) {
+        const c0 = fam[1], c1 = fam[2];
+        let start = c0;
+        if (c1 - c0 < size) start = (c0 + c1) / 2;
+        for (let c = start; c <= c1 + 1e-6; c += size) pushDiagonal(c, fam[0]);
+      });
+    }
     ctx.save();
-    ctx.fillStyle = color;
-    ctx.fill();
+    if (ent.type === 'region') ctx.clip('evenodd');
+    else ctx.clip();
+    ctx.beginPath();
+    lines.forEach(function (seg) {
+      ctx.moveTo(seg[0].x, seg[0].y);
+      ctx.lineTo(seg[1].x, seg[1].y);
+    });
+    ctx.strokeStyle = 'rgba(110, 190, 230, 0.58)';
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'butt';
+    ctx.setLineDash([]);
+    ctx.stroke();
     ctx.restore();
   };
 
-  Renderer.prototype.strokeEntity = function (ent, color, width, glow) {
+  Renderer.prototype.strokeEntity = function (ent, color, width, glow, baseOnly) {
     const ctx = this.ctx;
+    if (!baseOnly && ent.color && LINE_COLORS[ent.color]) color = LINE_COLORS[ent.color];
     if (ent.type === 'group') {
       const kids = ent.children || [];
-      for (let i = 0; i < kids.length; i++) this.strokeEntity(kids[i], color, width, glow);
+      for (let i = 0; i < kids.length; i++) this.strokeEntity(kids[i], color, width, glow, baseOnly);
       return;
     }
     if (ent.type === 'point') {
@@ -256,8 +342,12 @@
       return;
     }
     if (!this.pathEntity(ent)) return;
-    if (ent.type === 'rect' || ent.type === 'circle' || ent.type === 'poly' ||
-      (ent.type === 'spline' && ent.closed)) this.fillEntity(ent);
+    if (ent.type === 'region' || ent.type === 'rect' || ent.type === 'circle' || ent.type === 'poly' ||
+      (ent.type === 'spline' && ent.closed)) {
+      this.fillEntity(ent);
+      // 线纹使用独立的临时路径，描边前恢复原图形边界
+      if (ent.fill === 'hatch45' || ent.fill === 'grid') this.pathEntity(ent);
+    }
     ctx.save();
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
@@ -293,8 +383,12 @@
   Renderer.prototype.previewEntity = function (ent) {
     if (!this.pathEntity(ent)) return;
     const ctx = this.ctx;
-    if (ent.type === 'rect' || ent.type === 'circle' || ent.type === 'poly' ||
-      (ent.type === 'spline' && ent.closed)) this.fillEntity(ent);
+    if (ent.type === 'region' || ent.type === 'rect' || ent.type === 'circle' || ent.type === 'poly' ||
+      (ent.type === 'spline' && ent.closed)) {
+      this.fillEntity(ent);
+      // 线纹使用独立的临时路径，描边前恢复原图形边界
+      if (ent.fill === 'hatch45' || ent.fill === 'grid') this.pathEntity(ent);
+    }
     ctx.save();
     ctx.strokeStyle = COLORS.preview;
     ctx.lineWidth = 1.6;

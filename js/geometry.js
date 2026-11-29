@@ -232,6 +232,9 @@
 
   function entityPolyline(ent, segs) {
     segs = segs || 64;
+    if (ent.type === 'region') {
+      return ent.loops && ent.loops.length ? ent.loops[0].map(cloneP) : [];
+    }
     if (ent.type === 'group') {
       const out = [];
       (ent.children || []).forEach(function (c) {
@@ -337,6 +340,14 @@
   }
 
   function hitDistance(ent, p) {
+    if (ent.type === 'region') {
+      let best = Infinity;
+      (ent.loops || []).forEach(function (loop) {
+        const d = polyHitDistance(loop, true, p);
+        if (d < best) best = d;
+      });
+      return best;
+    }
     if (ent.type === 'group') {
       let best = Infinity;
       (ent.children || []).forEach(function (c) {
@@ -399,6 +410,12 @@
   }
 
   function translateEntity(ent, dx, dy) {
+    if (ent.type === 'region') {
+      (ent.loops || []).forEach(function (loop) {
+        loop.forEach(function (q) { q.x += dx; q.y += dy; });
+      });
+      return ent;
+    }
     if (ent.type === 'group') {
       (ent.children || []).forEach(function (c) { translateEntity(c, dx, dy); });
       return ent;
@@ -431,6 +448,12 @@
   }
 
   function rotateEntity(ent, base, ang) {
+    if (ent.type === 'region') {
+      ent.loops = (ent.loops || []).map(function (loop) {
+        return loop.map(function (q) { return rotatePoint(q, base, ang); });
+      });
+      return ent;
+    }
     if (ent.type === 'group') {
       (ent.children || []).forEach(function (c) { rotateEntity(c, base, ang); });
       return ent;
@@ -469,6 +492,20 @@
     return ent;
   }
 
+  function copyAppearance(target, src) {
+    if (typeof src.style === 'string') target.style = src.style;
+    else delete target.style;
+    if (typeof src.fill === 'string') target.fill = src.fill;
+    else delete target.fill;
+    if (typeof src.color === 'string') target.color = src.color;
+    else delete target.color;
+    ['hatchDensity', 'hatchSpacing', 'gridSize', 'gridWidth'].forEach(function (key) {
+      if (isFinite(src[key])) target[key] = Number(src[key]);
+      else delete target[key];
+    });
+    return target;
+  }
+
   function copyShape(target, src) {
     if (src.type === 'group') {
       // 原地恢复语义：保留子图元 id；新增副本的重复 id 由 Doc.add 统一补齐
@@ -479,7 +516,10 @@
       return target;
     }
     target.type = src.type;
-    if (src.type === 'rect') {
+    if (src.type === 'region') {
+      target.loops = (src.loops || []).map(function (loop) { return loop.map(cloneP); });
+      delete target.pts; delete target.x1; delete target.y1; delete target.x2; delete target.y2;
+    } else if (src.type === 'rect') {
       ['x1', 'y1', 'x2', 'y2'].forEach(function (k) { target[k] = src[k]; });
       delete target.pts;
     } else if (src.type === 'poly') {
@@ -502,11 +542,7 @@
       if (typeof src.a0 === 'number') { target.a0 = src.a0; target.a1 = src.a1; target.ccw = src.ccw; }
       delete target.pts; delete target.x1; delete target.y1; delete target.x2; delete target.y2;
     }
-    if (typeof src.style === 'string') target.style = src.style;
-    else delete target.style;
-    if (typeof src.fill === 'string') target.fill = src.fill;
-    else delete target.fill;
-    return target;
+    return copyAppearance(target, src);
   }
 
   /** 偏移：正值向直线左法线方向 / 圆外侧偏移 */
@@ -1020,6 +1056,10 @@
     function sp(p) {
       return P(base.x + (p.x - base.x) * sx, base.y + (p.y - base.y) * sy);
     }
+    if (ent.type === 'region') {
+      ent.loops = (ent.loops || []).map(function (loop) { return loop.map(sp); });
+      return ent;
+    }
     if (ent.type === 'rect') {
       const a = sp({ x: ent.x1, y: ent.y1 });
       const b = sp({ x: ent.x2, y: ent.y2 });
@@ -1058,28 +1098,35 @@
         })
       });
     }
+    if (ent.type === 'region') {
+      const out = {
+        type: 'region',
+        loops: (ent.loops || []).map(function (loop) {
+          return loop.map(function (q) { return mirrorPoint(q, a, b); });
+        })
+      };
+      return copyAppearance(out, ent);
+    }
     if (ent.type === 'line') {
-      return { type: 'line', p1: mirrorPoint(ent.p1, a, b), p2: mirrorPoint(ent.p2, a, b) };
+      return copyAppearance({ type: 'line', p1: mirrorPoint(ent.p1, a, b), p2: mirrorPoint(ent.p2, a, b) }, ent);
     }
     if (ent.type === 'point') {
-      return { type: 'point', p: mirrorPoint(ent.p, a, b) };
+      return copyAppearance({ type: 'point', p: mirrorPoint(ent.p, a, b) }, ent);
     }
     if (ent.type === 'circle') {
-      return { type: 'circle', c: mirrorPoint(ent.c, a, b), r: ent.r };
+      return copyAppearance({ type: 'circle', c: mirrorPoint(ent.c, a, b), r: ent.r }, ent);
     }
     if (ent.type === 'arc') {
       const ax = Math.atan2(b.y - a.y, b.x - a.x);
-      return {
+      return copyAppearance({
         type: 'arc', c: mirrorPoint(ent.c, a, b), r: ent.r,
         a0: normAngle(2 * ax - ent.a0), a1: normAngle(2 * ax - ent.a1), ccw: !ent.ccw
-      };
+      }, ent);
     }
     if (ent.type === 'rect' || ent.type === 'poly') {
       const pts = (ent.type === 'rect' ? rectPoints(ent) : polyPoints(ent))
         .map(function (q) { return mirrorPoint(q, a, b); });
-      const out = { type: 'poly', pts: pts, closed: true };
-      if (typeof ent.style === 'string') out.style = ent.style;
-      if (typeof ent.fill === 'string') out.fill = ent.fill;
+      const out = copyAppearance({ type: 'poly', pts: pts, closed: true }, ent);
       // 沿水平 / 垂直轴镜像后仍可用轴对齐矩形表示
       if (ent.type === 'rect' && (Math.abs(b.y - a.y) < 1e-9 || Math.abs(b.x - a.x) < 1e-9)) {
         const bb = entityBBox(out);
@@ -1090,7 +1137,7 @@
       return out;
     }
     if (ent.type === 'spline') {
-      return {
+      return copyAppearance({
         type: 'spline',
         pts: (ent.pts || []).map(function (q) { return mirrorPoint(q, a, b); }),
         handles: (ent.handles || []).map(function (h) {
@@ -1101,7 +1148,7 @@
         }),
         smooth: typeof ent.smooth === 'number' ? ent.smooth : 0.5,
         closed: !!ent.closed
-      };
+      }, ent);
     }
     return null;
   }

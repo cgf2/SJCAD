@@ -282,6 +282,14 @@
     bar.classList.toggle('hidden', !!App.paramsOpen);
   }
 
+  /* 坐标输入开启时：折叠行下方仅保留一行核心输入，其余操作区域折叠隐藏 */
+  const CORE_PARAM_KEYS = {
+    line: ['x1', 'y1', 'x2', 'y2'],
+    angle: ['ang'],
+    parallel: ['poff'],
+    circle: ['r']
+  };
+
   App.updateParams = function () {
     const row = $('paramRow');
     row.innerHTML = '';
@@ -289,20 +297,12 @@
     const fields = raw.filter(function (f) {
       return typeof f.when !== 'function' || f.when(App.params);
     });
-    renderQuickSwitches(fields);
     if (!fields.length) {
       row.classList.add('hidden');
-      const tg = $('paramToggle');
-      if (tg) tg.classList.add('hidden');
+      const tgEmpty = $('paramToggle');
+      if (tgEmpty) tgEmpty.classList.add('hidden');
+      renderQuickSwitches([]);
       return;
-    }
-    row.classList.toggle('hidden', !App.paramsOpen);
-    const tg = $('paramToggle');
-    if (tg) {
-      tg.classList.remove('hidden');
-      tg.classList.toggle('open', !!App.paramsOpen);
-      tg.setAttribute('aria-expanded', App.paramsOpen ? 'true' : 'false');
-      tg.setAttribute('aria-label', App.paramsOpen ? '折叠操作选项' : '展开操作选项');
     }
     const groups = [], map = {};
     fields.forEach(function (f) {
@@ -317,14 +317,106 @@
       if (!g) { g = { name: gname, fields: [] }; map[gname] = g; groups.push(g); }
       g.fields.push(f);
     });
+
+    /* 核心输入：折叠行下方展示的核心参数，始终只有一行 */
+    const coreKeys = CORE_PARAM_KEYS[App.tool && App.tool.id];
+    const coreSet = (coreKeys && App.params.coord === true) ? coreKeys : null;
+    const coreFields = coreSet ? fields.filter(function (f) { return coreSet.indexOf(f.key) >= 0; }) : [];
+    const coreMode = !!coreSet && coreFields.length > 0;
+
     function notifyParam(f) {
       if (typeof App.tool.onParamChange === 'function') App.tool.onParamChange(f.key, App.params[f.key]);
+      // 开启坐标输入后立即折叠其余操作区域，只保留核心输入
+      if (f.key === 'coord' && App.params.coord === true) App.paramsOpen = false;
       if (f.type === 'choice' || f.type === 'toggle') App.updateParams();
       if (f.key === 'dortho' && App.dimId) App.refreshDimPanel();
       App.updatePrompt();
       App.refresh();
     }
-    groups.forEach(function (g) {
+
+    function fieldWrap(f, compact) {
+      if (f.type === 'toggle') {
+        const wrap = document.createElement('div');
+        wrap.className = 'param-field switch-field';
+        const text = document.createElement('span');
+        text.className = 'switch-text';
+        text.textContent = f.label;
+        const sw = document.createElement('label');
+        sw.className = 'switch';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.dataset.key = f.key;
+        cb.checked = !!App.params[f.key];
+        cb.addEventListener('change', function () {
+          App.params[f.key] = cb.checked;
+          notifyParam(f);
+        });
+        const track = document.createElement('span');
+        track.className = 'track';
+        sw.appendChild(cb);
+        sw.appendChild(track);
+        wrap.appendChild(text);
+        wrap.appendChild(sw);
+        return wrap;
+      }
+      if (f.type === 'choice') {
+        const wrap = document.createElement('div');
+        wrap.className = 'param-field param-choice';
+        if (f.label) {
+          const lb = document.createElement('label');
+          lb.textContent = f.label;
+          wrap.appendChild(lb);
+        }
+        const seg = document.createElement('div');
+        seg.className = 'seg';
+        (f.options || []).forEach(function (opt) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'seg-btn' + (App.params[f.key] === opt.v ? ' active' : '');
+          b.textContent = opt.label;
+          b.dataset.value = opt.v;
+          b.addEventListener('click', function () {
+            App.params[f.key] = opt.v;
+            const all = seg.querySelectorAll('.seg-btn');
+            for (let i = 0; i < all.length; i++) all[i].classList.toggle('active', all[i] === b);
+            notifyParam(f);
+          });
+          seg.appendChild(b);
+        });
+        wrap.appendChild(seg);
+        return wrap;
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'param-field';
+      const label = document.createElement('label');
+      // 折叠行内多字段时补充分组前缀，避免 X / Y 重复造成歧义
+      label.textContent = (compact && coreFields.length > 1 && f.group)
+        ? f.group.replace(/（[^）]*）/g, '') + ' ' + f.label
+        : f.label;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.inputMode = 'decimal';
+      input.step = 'any';
+      input.dataset.key = f.key;
+      input.dataset.kind = 'number';
+      input.value = App.params[f.key];
+      input.addEventListener('input', function () {
+        App.params[f.key] = input.value;
+        let msg = markParam(input, f);
+        if (!msg && typeof f.validate === 'function') msg = f.validate(input.value, App.params);
+        input.classList.toggle('invalid', !!msg);
+        // 实时回收编辑中的数值（不重建面板，避免输入框失焦）
+        if (App.tool && typeof App.tool.onParamChange === 'function') {
+          App.tool.onParamChange(f.key, App.params[f.key]);
+        }
+        App.refresh();
+      });
+      wrap.appendChild(label);
+      wrap.appendChild(input);
+      return wrap;
+    }
+
+    function renderGroup(g) {
       const box = document.createElement('div');
       box.className = 'param-group';
       if (g.name) {
@@ -335,94 +427,12 @@
       }
       const fw = document.createElement('div');
       fw.className = 'param-fields';
-      g.fields.forEach(function (f) {
-        if (f.type === 'toggle') {
-          const wrap = document.createElement('div');
-          wrap.className = 'param-field switch-field';
-          const text = document.createElement('span');
-          text.className = 'switch-text';
-          text.textContent = f.label;
-          const sw = document.createElement('label');
-          sw.className = 'switch';
-          const cb = document.createElement('input');
-          cb.type = 'checkbox';
-          cb.dataset.key = f.key;
-          cb.checked = !!App.params[f.key];
-          cb.addEventListener('change', function () {
-            App.params[f.key] = cb.checked;
-            notifyParam(f);
-          });
-          const track = document.createElement('span');
-          track.className = 'track';
-          sw.appendChild(cb);
-          sw.appendChild(track);
-          wrap.appendChild(text);
-          wrap.appendChild(sw);
-          fw.appendChild(wrap);
-          return;
-        }
-        if (f.type === 'choice') {
-          const wrap = document.createElement('div');
-          wrap.className = 'param-field param-choice';
-          if (f.label) {
-            const lb = document.createElement('label');
-            lb.textContent = f.label;
-            wrap.appendChild(lb);
-          }
-          const seg = document.createElement('div');
-          seg.className = 'seg';
-          (f.options || []).forEach(function (opt) {
-            const b = document.createElement('button');
-            b.type = 'button';
-            b.className = 'seg-btn' + (App.params[f.key] === opt.v ? ' active' : '');
-            b.textContent = opt.label;
-            b.dataset.value = opt.v;
-            b.addEventListener('click', function () {
-              App.params[f.key] = opt.v;
-              const all = seg.querySelectorAll('.seg-btn');
-              for (let i = 0; i < all.length; i++) all[i].classList.toggle('active', all[i] === b);
-              notifyParam(f);
-            });
-            seg.appendChild(b);
-          });
-          wrap.appendChild(seg);
-          fw.appendChild(wrap);
-          return;
-        }
-        const wrap = document.createElement('div');
-        wrap.className = 'param-field';
-        const label = document.createElement('label');
-        label.textContent = f.label;
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.inputMode = 'decimal';
-        input.step = 'any';
-        input.dataset.key = f.key;
-        input.dataset.kind = 'number';
-        input.value = App.params[f.key];
-        input.addEventListener('input', function () {
-          App.params[f.key] = input.value;
-          let msg = markParam(input, f);
-          if (!msg && typeof f.validate === 'function') msg = f.validate(input.value, App.params);
-          input.classList.toggle('invalid', !!msg);
-          // 实时回收编辑中的数值（不重建面板，避免输入框失焦）
-          if (App.tool && typeof App.tool.onParamChange === 'function') {
-            App.tool.onParamChange(f.key, App.params[f.key]);
-          }
-          App.refresh();
-        });
-        wrap.appendChild(label);
-        wrap.appendChild(input);
-        fw.appendChild(wrap);
-      });
+      g.fields.forEach(function (f) { fw.appendChild(fieldWrap(f, false)); });
       box.appendChild(fw);
       row.appendChild(box);
-    });
-    // 无可见数值项时（如直线关闭“坐标输入”）不显示“确定”，避免用默认值误建图形；
-    // 选择 / 开关类字段可通过 apply:true 显式声明需要提交按钮
-    const hasNumber = fields.some(function (fd) { return !fd.type || fd.type === 'number'; });
-    const needsApply = hasNumber || fields.some(function (fd) { return fd.apply === true; });
-    if (needsApply && typeof App.tool.applyParams === 'function') {
+    }
+
+    function makeApply() {
       const btn = document.createElement('button');
       btn.className = 'param-apply';
       btn.textContent = '确定';
@@ -442,22 +452,63 @@
         App.updatePrompt();
         App.refresh();
       });
-      row.appendChild(btn);
+      return btn;
+    }
+
+    /* 折叠行下方新增核心输入：自动校验位置与数量，只允许一行 */
+    function appendCoreRow(list) {
+      if (row.querySelector('.param-core-row')) {
+        App.toast('折叠区域下方仅允许一行核心输入');
+        return null;
+      }
+      const box = document.createElement('div');
+      box.className = 'param-core-row';
+      list.forEach(function (f) { box.appendChild(fieldWrap(f, true)); });
+      const hasNumber = list.some(function (fd) { return !fd.type || fd.type === 'number'; });
+      const needsApply = hasNumber || list.some(function (fd) { return fd.apply === true; });
+      if (needsApply && typeof App.tool.applyParams === 'function') box.appendChild(makeApply());
+      row.appendChild(box);
+      return box;
+    }
+
+    if (coreMode) {
+      renderQuickSwitches([]);
+      row.classList.remove('hidden');
+      appendCoreRow(coreFields);
+      // 展开时其余选项追加在核心行下方，核心行位置保持不变
+      if (App.paramsOpen) {
+        groups.forEach(function (g) {
+          const rest = g.fields.filter(function (f) { return coreSet.indexOf(f.key) < 0; });
+          if (rest.length) renderGroup({ name: g.name, fields: rest });
+        });
+      }
+      // 折叠状态下折叠行下方只允许存在核心输入这一行
+      if (!App.paramsOpen && row.children.length !== 1) {
+        App.toast('折叠状态下仅允许一行核心输入');
+      }
+    } else {
+      renderQuickSwitches(fields);
+      row.classList.toggle('hidden', !App.paramsOpen);
+      groups.forEach(renderGroup);
+      const hasNumber = fields.some(function (fd) { return !fd.type || fd.type === 'number'; });
+      const needsApply = hasNumber || fields.some(function (fd) { return fd.apply === true; });
+      if (needsApply && typeof App.tool.applyParams === 'function') row.appendChild(makeApply());
+    }
+    const tg = $('paramToggle');
+    if (tg) {
+      tg.classList.remove('hidden');
+      tg.classList.toggle('open', !!App.paramsOpen);
+      tg.setAttribute('aria-expanded', App.paramsOpen ? 'true' : 'false');
+      tg.setAttribute('aria-label', App.paramsOpen ? '折叠操作选项' : '展开操作选项');
     }
   };
 
-  /** 折叠 / 展开操作选项面板（仅在用户主动点击时切换） */
+  /** 折叠 / 展开操作选项面板：核心输入常驻，折叠只隐藏其余操作区域 */
   App.toggleParams = function (force) {
-    const row = $('paramRow');
     const tg = $('paramToggle');
-    if (!row || !tg || tg.classList.contains('hidden')) return;
+    if (!tg || tg.classList.contains('hidden')) return;
     App.paramsOpen = typeof force === 'boolean' ? force : !App.paramsOpen;
-    row.classList.toggle('hidden', !App.paramsOpen);
-    const swBar = $('quickSwitchRow');
-    if (swBar) swBar.classList.toggle('hidden', !!App.paramsOpen || swBar.children.length === 0);
-    tg.classList.toggle('open', !!App.paramsOpen);
-    tg.setAttribute('aria-expanded', App.paramsOpen ? 'true' : 'false');
-    tg.setAttribute('aria-label', App.paramsOpen ? '折叠操作选项' : '展开操作选项');
+    App.updateParams();
   };
 
   App.toast = function (msg) {
@@ -572,7 +623,6 @@
     $('infoTitle').textContent = '图形属性';
     $('infoBody').innerHTML = propsHtml(ent);
     $('infoPanel').classList.remove('hidden');
-    $('selBar').classList.add('hidden');
   };
 
   /* ---------------- 尺寸标注面板 / 尺寸驱动 ---------------- */
@@ -601,7 +651,6 @@
     $('infoTitle').textContent = '尺寸标注';
     $('infoBody').innerHTML = D.infoHtml(App.model, dim, !!(App.params && App.params.dortho));
     $('infoPanel').classList.remove('hidden');
-    $('selBar').classList.add('hidden');
   };
 
   App.showConstraintList = function () {
@@ -677,7 +726,6 @@
     $('infoTitle').textContent = title;
     $('infoBody').innerHTML = html;
     $('infoPanel').classList.remove('hidden');
-    $('selBar').classList.add('hidden');
   };
 
   App.hideInfo = function () {
@@ -686,7 +734,6 @@
     App.propsEntId = null;
     App.dimId = null;
     $('infoPanel').classList.add('hidden');
-    updateSelBar();
   };
 
   App.setOverlay = function (ov) {
@@ -738,6 +785,7 @@
   App.setTool = function (id, silent) {
     const next = Tools.byId(id);
     if (!next) return;
+    closeColorPop();
     if (typeof next.enabled === 'function' && !next.enabled()) {
       App.toast('未满足「' + next.name + '」的触发条件：' + (typeof next.prompt === 'function' ? next.prompt() : ''));
       return;
@@ -766,7 +814,6 @@
     updateToolChips();
     App.updatePrompt();
     App.updateParams();
-    updateSelBar();
     App.refresh();
   };
 
@@ -788,20 +835,44 @@
   /* ---------------- 选中态 / 视野 ---------------- */
   App.afterSelectionChange = function () {
     updateToolChips();
-    updateSelBar();
+    updateColorPopState();
     App.refresh();
   };
 
-  function updateSelBar() {
-    const n = App.model.selected.size;
-    const bar = $('selBar');
-    if (n > 0 && $('infoPanel').classList.contains('hidden')) {
-      bar.classList.remove('hidden');
-      $('selInfo').textContent = '已选 ' + n + ' 个图元';
-    } else {
-      bar.classList.add('hidden');
-    }
-    App.refresh();
+  /* ---------------- 颜色选择：独立按钮 + 弹出面板 ---------------- */
+  function updateColorPopState(state) {
+    const pop = $('colorPop');
+    if (!pop) return;
+    const st = state || (Tools.lineColorSelectionState ? Tools.lineColorSelectionState() : { count: 0, color: '' });
+    Array.prototype.forEach.call(pop.querySelectorAll('[data-line-color]'), function (btn) {
+      const on = !!st.color && btn.dataset.lineColor === st.color;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function closeColorPop() {
+    const pop = $('colorPop');
+    if (!pop || pop.classList.contains('hidden')) return;
+    pop.classList.add('hidden');
+    const btn = $('btnColorPick');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleColorPop(btn) {
+    const pop = $('colorPop');
+    if (!pop) return;
+    if (!pop.classList.contains('hidden')) { closeColorPop(); return; }
+    pop.classList.remove('hidden');
+    const r = btn.getBoundingClientRect();
+    const pr = pop.getBoundingClientRect();
+    const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - pr.width - 8));
+    let top = r.top - pr.height - 10;
+    if (top < 8) top = r.bottom + 10;
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+    updateColorPopState();
+    btn.setAttribute('aria-expanded', 'true');
   }
 
   App.zoomFit = function () {
@@ -1404,6 +1475,7 @@
   });
 
   function renderToolRow(tab) {
+    closeColorPop();
     const row = $('toolRow');
     row.innerHTML = '';
     Tools.list.filter(function (t) {
@@ -1423,6 +1495,28 @@
       b.addEventListener('click', function () { App.setTool(t.id); });
       row.appendChild(b);
     });
+    if (tab === 'edit') {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.id = 'btnColorPick';
+      b.className = 'tool-chip color-chip';
+      b.setAttribute('aria-haspopup', 'dialog');
+      b.setAttribute('aria-expanded', 'false');
+      b.title = '颜色选择';
+      const ic = document.createElement('span');
+      ic.className = 'ic';
+      ic.textContent = '◐';
+      const nm = document.createElement('span');
+      nm.className = 'nm';
+      nm.textContent = '颜色选择';
+      b.appendChild(ic);
+      b.appendChild(nm);
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        toggleColorPop(b);
+      });
+      row.appendChild(b);
+    }
     updateToolChips();
   }
 
@@ -1729,11 +1823,12 @@
     });
   }
 
-  /* ESC：优先关闭功能说明详情，其次关闭说明列表 */
+  /* ESC：优先关闭功能说明详情，其次关闭说明列表与颜色面板 */
   window.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     const detail = $('helpDetail');
     const modal = $('helpModal');
+    const pop = $('colorPop');
     if (detail && !detail.classList.contains('hidden')) {
       e.preventDefault();
       e.stopPropagation();
@@ -1742,6 +1837,10 @@
       e.preventDefault();
       e.stopPropagation();
       modal.classList.add('hidden');
+    } else if (pop && !pop.classList.contains('hidden')) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeColorPop();
     }
   }, true);
   function trackShift(e) {
@@ -1759,7 +1858,22 @@
     App.shiftKey = false;
     if (App.tool && App.tool.id === 'scale') App.refresh();
   });
-  $('btnSelDelete').addEventListener('click', function () {
+  Array.prototype.forEach.call(document.querySelectorAll('[data-line-color]'), function (btn) {
+    btn.addEventListener('click', function () {
+      const res = Tools.applyLineColor(btn.dataset.lineColor);
+      if (res && res.ok) closeColorPop();
+      updateColorPopState();
+    });
+  });
+  document.addEventListener('click', function (e) {
+    const pop = $('colorPop');
+    if (!pop || pop.classList.contains('hidden')) return;
+    if (pop.contains(e.target)) return;
+    if (e.target && e.target.closest && e.target.closest('#btnColorPick')) return;
+    closeColorPop();
+  });
+  const btnSelDelete = $('btnSelDelete');
+  if (btnSelDelete) btnSelDelete.addEventListener('click', function () {
     if (!App.model.selected.size) return;
     App.begin();
     Array.from(App.model.selected).forEach(function (id) { App.model.remove(id); });
@@ -1768,7 +1882,8 @@
     App.afterSelectionChange();
     App.toast('已删除选中图形');
   });
-  $('btnSelClear').addEventListener('click', function () {
+  const btnSelClear = $('btnSelClear');
+  if (btnSelClear) btnSelClear.addEventListener('click', function () {
     App.model.selected.clear();
     App.afterSelectionChange();
   });
