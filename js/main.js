@@ -282,11 +282,11 @@
     bar.classList.toggle('hidden', !!App.paramsOpen);
   }
 
-  /* 坐标输入开启时：折叠行下方仅保留一行核心输入，其余操作区域折叠隐藏 */
+  /* 折叠行下方常驻一行核心输入：角度 / 平行 / 圆始终可见，直线在坐标输入开启时显示 */
   const CORE_PARAM_KEYS = {
     line: ['x1', 'y1', 'x2', 'y2'],
     angle: ['ang'],
-    parallel: ['poff'],
+    parallel: ['poff', 'pside'],
     circle: ['r']
   };
 
@@ -320,9 +320,15 @@
 
     /* 核心输入：折叠行下方展示的核心参数，始终只有一行 */
     const coreKeys = CORE_PARAM_KEYS[App.tool && App.tool.id];
-    const coreSet = (coreKeys && App.params.coord === true) ? coreKeys : null;
+    const coreSet = coreKeys || null;
     const coreFields = coreSet ? fields.filter(function (f) { return coreSet.indexOf(f.key) >= 0; }) : [];
     const coreMode = !!coreSet && coreFields.length > 0;
+    /* 同一分组内出现多个核心输入时才补充分组前缀，避免 X / Y 混淆 */
+    const coreGroupCount = {};
+    coreFields.forEach(function (f) {
+      const gn = f.group || '';
+      coreGroupCount[gn] = (coreGroupCount[gn] || 0) + 1;
+    });
 
     function notifyParam(f) {
       if (typeof App.tool.onParamChange === 'function') App.tool.onParamChange(f.key, App.params[f.key]);
@@ -389,8 +395,8 @@
       const wrap = document.createElement('div');
       wrap.className = 'param-field';
       const label = document.createElement('label');
-      // 折叠行内多字段时补充分组前缀，避免 X / Y 重复造成歧义
-      label.textContent = (compact && coreFields.length > 1 && f.group)
+      // 折叠行内同一分组有多个输入时补充分组前缀，避免 X / Y 重复造成歧义
+      label.textContent = (compact && f.group && coreGroupCount[f.group] > 1)
         ? f.group.replace(/（[^）]*）/g, '') + ' ' + f.label
         : f.label;
       const input = document.createElement('input');
@@ -1434,7 +1440,7 @@
         const list = Array.isArray(data) ? data : data.entities;
         if (!Array.isArray(list)) throw new Error('缺少 entities 数组');
         const valid = list.filter(function (e) {
-          return e && ['line', 'circle', 'arc', 'point'].indexOf(e.type) >= 0;
+          return e && ['line', 'circle', 'arc', 'point', 'rect', 'poly', 'spline', 'contour', 'text', 'image'].indexOf(e.type) >= 0;
         });
         if (!valid.length) throw new Error('没有可识别的图元');
         App.begin();
@@ -1471,6 +1477,7 @@
       const tab = btn.dataset.tab;
       currentTab = tab;
       renderToolRow(tab);
+      if (tab === 'cnc' && window.CADCNCUI) window.CADCNCUI.open(App);
     });
   });
 
@@ -1515,6 +1522,23 @@
         e.stopPropagation();
         toggleColorPop(b);
       });
+      row.appendChild(b);
+    }
+    if (tab === 'cnc' && window.CADCNCUI) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.id = 'btnCnc';
+      b.className = 'tool-chip';
+      b.title = 'CNC 加工';
+      const ic = document.createElement('span');
+      ic.className = 'ic';
+      ic.textContent = '⌬';
+      const nm = document.createElement('span');
+      nm.className = 'nm';
+      nm.textContent = 'CNC 加工';
+      b.appendChild(ic);
+      b.appendChild(nm);
+      b.addEventListener('click', function () { window.CADCNCUI.open(App); });
       row.appendChild(b);
     }
     updateToolChips();
@@ -1951,6 +1975,8 @@
   updateHistoryUI();
   updateCount();
   App.refresh();
+
+  if (window.CADCNCUI) window.CADCNCUI.init(App);
 
   // 对外脚本 API
   window.CAD = {

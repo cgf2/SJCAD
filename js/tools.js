@@ -3619,7 +3619,7 @@
   }
 
   /* ---------- 智能填充：由路径边网检测点击点所在的封闭面 ---------- */
-  function boundarySegments() {
+  function boundarySegments(entities) {
     const segs = [];
     function add(a, b) {
       if (Geo.dist(a, b) > 1e-8) segs.push({ a: Geo.cloneP(a), b: Geo.cloneP(b) });
@@ -3629,7 +3629,7 @@
       const count = closed ? pts.length : pts.length - 1;
       for (let i = 0; i < count; i++) add(pts[i], pts[(i + 1) % pts.length]);
     }
-    App.model.allEntities().forEach(function (e) {
+    (entities || App.model.allEntities()).forEach(function (e) {
       if (e.type === 'group' || e.type === 'region' || e.type === 'point') return;
       if (e.type === 'line') add(e.p1, e.p2);
       else if (e.type === 'rect') chain(Geo.rectPoints(e), true);
@@ -3713,16 +3713,28 @@
     return inside;
   }
 
-  function detectClosedRegion(click) {
-    const pieces = splitBoundarySegments(boundarySegments());
-    if (!pieces.length) return null;
+  function buildPlanarLoops(entities) {
+    const pieces = splitBoundarySegments(boundarySegments(entities));
+    if (!pieces.length) return [];
     const nodes = [], nodeMap = Object.create(null), edgeMap = Object.create(null), links = [];
+    const nodeTol = 1e-6;
     function nodeOf(p) {
-      const key = Math.round(p.x / 1e-6) + ',' + Math.round(p.y / 1e-6);
-      if (nodeMap[key] != null) return nodeMap[key];
+      const gx = Math.floor(p.x / nodeTol), gy = Math.floor(p.y / nodeTol);
+      // 搜索相邻空间分格，避免跨分格的亚微米间隙被误判为断口
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const bucket = nodeMap[(gx + dx) + ',' + (gy + dy)];
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            if (Geo.dist(nodes[bucket[i]], p) <= nodeTol) return bucket[i];
+          }
+        }
+      }
       const id = nodes.length;
       nodes.push({ x: p.x, y: p.y });
-      nodeMap[key] = id;
+      const key = gx + ',' + gy;
+      if (!nodeMap[key]) nodeMap[key] = [];
+      nodeMap[key].push(id);
       return id;
     }
     pieces.forEach(function (s) {
@@ -3802,6 +3814,11 @@
         if (pointInLoop(l.probe, loops[j].pts)) { l.parent = j; break; }
       }
     });
+    return loops;
+  }
+
+  function detectClosedRegion(click) {
+    const loops = buildPlanarLoops(App.model.allEntities());
     let primary = -1;
     for (let i = 0; i < loops.length; i++) {
       if (pointInLoop(click, loops[i].pts)) { primary = i; break; }
@@ -5707,6 +5724,7 @@
     },
     panTool: panTool,
     lineColorSelectionState: lineColorSelectionState,
-    applyLineColor: applySelectedLineColor
+    applyLineColor: applySelectedLineColor,
+    planarLoops: buildPlanarLoops
   };
 })(typeof window !== 'undefined' ? window : globalThis);

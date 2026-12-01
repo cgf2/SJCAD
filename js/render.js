@@ -294,7 +294,7 @@
         }
         if (pts.length >= 2) lines.push([pts[0], pts[1]]);
       }
-      [[1, left - bottom, right - top], [-1, left + top, right + bottom]].forEach(function (fam) {
+      [[1, top - right, bottom - left], [-1, left + top, right + bottom]].forEach(function (fam) {
         const c0 = fam[1], c1 = fam[2];
         let start = c0;
         if (c1 - c0 < size) start = (c0 + c1) / 2;

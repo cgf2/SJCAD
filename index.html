@@ -74,6 +74,7 @@
       <button class="tab" data-tab="edit">编辑</button>
       <button class="tab" data-tab="query">查询</button>
       <button class="tab" data-tab="constraint">约束</button>
+      <button class="tab" data-tab="cnc">加工</button>
     </div>
     <div class="tool-row" id="toolRow"></div>
   </nav>
@@ -112,6 +113,105 @@
       <div class="modal-foot">
         <button id="exportCopy" class="btn ghost">复制内容</button>
         <button id="exportDownload" class="btn primary">下载文件</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CNC 加工 -->
+  <div id="cncModal" class="modal hidden">
+    <div class="modal-card cnc-card">
+      <div class="modal-head">
+        <strong>CNC 加工</strong>
+        <span id="cncTarget" class="cnc-target">目标：读取中</span>
+        <button id="cncClose" class="icon-btn small" aria-label="关闭">✕</button>
+      </div>
+      <div class="cnc-tabs" id="cncTabs">
+        <button type="button" class="cnc-tab active" data-sec="tool">刀具/毛坯</button>
+        <button type="button" class="cnc-tab" data-sec="face">平面铣</button>
+        <button type="button" class="cnc-tab" data-sec="contour">轮廓铣</button>
+        <button type="button" class="cnc-tab" data-sec="sim">模拟</button>
+        <button type="button" class="cnc-tab" data-sec="gcode">G 代码</button>
+      </div>
+      <div class="cnc-body" id="cncBody">
+        <section class="cnc-sec active" data-sec="tool">
+          <div class="cnc-grid">
+            <label class="cnc-field"><span>刀具直径 mm</span><input id="cncDia" type="number" step="0.1" min="0.1"></label>
+            <label class="cnc-field"><span>刃长 mm</span><input id="cncFlute" type="number" step="0.1" min="0.1"></label>
+            <label class="cnc-field"><span>刀柄直径 mm</span><input id="cncShank" type="number" step="0.1" min="0.1"></label>
+            <label class="cnc-field"><span>安全高度 mm</span><input id="cncSafeZ" type="number" step="1"></label>
+            <label class="cnc-field"><span>进给速度 mm/min</span><input id="cncFeed" type="number" step="10" min="1"></label>
+            <label class="cnc-field"><span>下刀进给 mm/min</span><input id="cncPlunge" type="number" step="10" min="1"></label>
+            <label class="cnc-field"><span>主轴转速 rpm</span><input id="cncSpindle" type="number" step="100" min="1"></label>
+            <label class="cnc-field"><span>刀号 T</span><input id="cncToolNo" type="number" step="1" min="1"></label>
+            <label class="cnc-field"><span>程序号 O</span><input id="cncProgramNo" type="number" step="1" min="1"></label>
+            <label class="cnc-field"><span>毛坯余量 mm</span><input id="cncMargin" type="number" step="0.5" min="0"></label>
+            <label class="cnc-field"><span>毛坯厚度 mm</span><input id="cncThickness" type="number" step="0.5" min="0.1"></label>
+          </div>
+          <p class="cnc-hint">加工目标优先取当前选中的封闭图形，未选中时自动使用全部封闭轮廓。坐标单位 mm，Z 轴向上，毛坯顶面 Z=0，G54 原点位于毛坯左下角。</p>
+        </section>
+        <section class="cnc-sec" data-sec="face">
+          <label class="cnc-check"><input id="cncFaceOn" type="checkbox"> 启用平面铣（区域填充）</label>
+          <div class="cnc-grid">
+            <label class="cnc-field"><span>切削方式</span><select id="cncFaceMode"><option value="zigzag">行切</option><option value="arc">同心圆弧</option></select></label>
+            <label class="cnc-field"><span>保留区余量 mm</span><input id="cncKeepAllowance" type="number" step="0.05" min="0"></label>
+            <label class="cnc-field"><span>步距（%刀径）</span><input id="cncStepover" type="number" step="5" min="1" max="100"></label>
+            <label class="cnc-field"><span>行切角度 °</span><input id="cncFaceAngle" type="number" step="15"></label>
+            <label class="cnc-field"><span>总切深 mm</span><input id="cncFaceDepth" type="number" step="0.5" min="0.1"></label>
+            <label class="cnc-field"><span>每层切深 mm</span><input id="cncFaceAp" type="number" step="0.5" min="0.1"></label>
+            <label class="cnc-field"><span>顺/逆铣</span><select id="cncFaceClimb"><option value="1">顺铣</option><option value="0">逆铣</option></select></label>
+            <label class="cnc-field"><span>进退刀方式</span><select id="cncLead"><option value="vertical">垂直</option><option value="ramp">斜线</option><option value="arc">圆弧</option></select></label>
+            <label class="cnc-field"><span>进退刀半径 mm</span><input id="cncLeadR" type="number" step="0.5" min="0.1"></label>
+          </div>
+          <p class="cnc-hint">切削方式可选“行切”或“同心圆弧”。颜色规则：网格填充图形为整体作业范围，绿色为允许切削区，红色线框包围的为加工保留区（刀心避让，保留余量默认 0.1mm 可调），黄色线段为必须执行的强制切削路径；未绘制颜色图元时按全部闭合轮廓加工。</p>
+        </section>
+        <section class="cnc-sec" data-sec="contour">
+          <label class="cnc-check"><input id="cncContourOn" type="checkbox"> 启用轮廓铣</label>
+          <label class="cnc-check"><input id="cncHoles" type="checkbox"> 加工孔 / 内轮廓</label>
+          <div class="cnc-grid">
+            <label class="cnc-field"><span>轮廓偏移量 mm</span><input id="cncOffset" type="number" step="0.5"></label>
+            <label class="cnc-field"><span>总切深 mm</span><input id="cncContourDepth" type="number" step="0.5" min="0.1"></label>
+            <label class="cnc-field"><span>每层切深 mm</span><input id="cncContourAp" type="number" step="0.5" min="0.1"></label>
+            <label class="cnc-field"><span>顺/逆铣</span><select id="cncContourClimb"><option value="1">顺铣</option><option value="0">逆铣</option></select></label>
+            <label class="cnc-field"><span>进退刀圆弧 mm</span><input id="cncArcR" type="number" step="0.5" min="0.1"></label>
+          </div>
+        </section>
+        <section class="cnc-sec" data-sec="sim">
+          <div class="cnc-sim-bar">
+            <button type="button" class="mini active" data-cnc-mode="3d">3D 模拟</button>
+            <button type="button" class="mini" data-cnc-mode="2d">2D 刀路</button>
+            <span class="cnc-sim-info">刀具按设定直径显示</span>
+          </div>
+          <div class="cnc-sim-wrap"><canvas id="cncSimCanvas"></canvas></div>
+          <div class="cnc-sim-bar">
+            <button type="button" id="cncPlay" class="btn primary">播放</button>
+            <button type="button" id="cncSimReset" class="btn ghost">重置</button>
+            <select id="cncSpeed" aria-label="播放速度">
+              <option value="1">1×</option><option value="2">2×</option>
+              <option value="4">4×</option><option value="8">8×</option>
+            </select>
+            <span id="cncSimInfo" class="cnc-sim-info">0%</span>
+          </div>
+          <input id="cncSeek" class="cnc-seek" type="range" min="0" max="1000" value="0" aria-label="模拟进度">
+          <div class="cnc-sim-bar">
+            <button type="button" class="mini" data-cnc-view="iso">等轴测</button>
+            <button type="button" class="mini" data-cnc-view="top">俯视</button>
+            <button type="button" class="mini" data-cnc-view="front">前视</button>
+            <label class="cnc-check"><input id="cncShowPath" type="checkbox" checked> 显示刀路</label>
+          </div>
+          <div id="cncSimHints" class="cnc-hints"></div>
+          <p class="cnc-hint">2D 刀路：俯视显示刀路轨迹、保留区与碰撞风险点（红色圆点=进入保留区，橙色=过切/越界），刀具以设定直径的圆形跟随刀路。3D 模式单指拖动旋转视角、双指捏合缩放。播放 / 暂停、1×~8× 快进与拖动进度条均可实时生效。</p>
+        </section>
+        <section class="cnc-sec" data-sec="gcode">
+          <div id="cncIssues" class="cnc-issues"></div>
+          <textarea id="cncGcode" readonly spellcheck="false" autocapitalize="off"></textarea>
+          <p class="cnc-hint">输出为 FANUC 标准 2.5D 程序：% / O 号 / G21 G17 G40 G49 G80 G90 G94 / T.. M06 / S.. M03 / G54 / 加工指令 / M05 / M30 / %。存在 error 级校验项时禁止导出。</p>
+        </section>
+      </div>
+      <div class="modal-foot cnc-foot">
+        <button id="cncGenerate" class="btn primary">生成刀路</button>
+        <button id="cncValidate" class="btn ghost">校验</button>
+        <button id="cncSimBtn" class="btn ghost">模拟</button>
+        <button id="cncExport" class="btn primary" disabled>导出 .nc</button>
       </div>
     </div>
   </div>
@@ -158,7 +258,7 @@
         <p>右侧视图按钮组顶部的“取消”按钮可立即终止当前未完成的手势或绘制，清除选择、测量与临时预览，并回到初始可选择状态。提示条右侧的 ▾ 按钮用于折叠 / 展开当前工具的操作选项；切换工具时选项默认折叠，只有主动点击 ▾ 才会展开，避免自动弹出遮挡画布。</p>
         <p><b>精度输入</b></p>
         <p>直线的“坐标输入”默认关闭：在操作选项中勾选后，才会显示起点 / 终点坐标与“确定”按钮并按坐标精确建线；未勾选时仅支持点按绘制。终点输入提供“绝对坐标 / 增量坐标”两种方式，默认增量坐标（输入相对起点的 ΔX / ΔY）；编辑坐标时画布实时预览即将生成的直线并标注终点坐标，非法数值或起点终点重合会标红并禁止确定。圆：输入圆心坐标与半径或直径；点：输入 X / Y；平行线：先点参考线，再输入偏移距离。非法数值会标红并提示。</p>
-        <p>坐标输入开启期间，折叠行下方固定显示一行核心输入：直线为起点 X/Y 与终点 ΔX/ΔY（含“确定”），角度线为角度、平行线为偏移距离、圆为半径，正交、连续画线、捕捉等操作区域全部折叠隐藏。折叠行下方只允许这一行核心输入，不会在折叠行上方或其他位置新增输入行，也不会重复追加多行；提示条右侧 ▾ 用于展开 / 收起其余选项，输入框保持可交互且样式不变。</p>
+        <p>角度线、平行线、圆在折叠状态下，提示条下一行固定显示一行核心输入：角度线为角度、平行线为偏移距离与生成位置（完整选项已压缩为这一行，展开 / 折叠内容一致）、圆为半径，均可直接输入且“确定”在同一行内。开启直线“坐标输入”后，直线折叠行下方同样只显示一行坐标输入（起点 X/Y、终点 ΔX/ΔY）与“确定”，正交、连续画线、捕捉等操作区域折叠隐藏。折叠行下方只允许这一行核心输入，不会在折叠行上方或其他位置新增输入行，也不会重复追加多行；点提示条右侧 ▾ 可展开 / 收起其余选项，核心行位置与样式保持不变。</p>
         <p><b>半径 / 直径切换</b></p>
         <p>圆工具参数区的“尺寸方式”可在半径 / 直径间切换：切换时面板数值自动换算（如半径 50 ↔ 直径 100），圆的大小保持不变，绘制流程不中断；画布预览与面板标签同步显示 R / ⌀ 及当前输入方式。</p>
         <p><b>正交与多选</b></p>
@@ -227,6 +327,10 @@
         <p>右上角 ☰ 菜单中“脚本控制台”下方的“功能扩展”开关默认关闭。关闭时自动隐藏不常用功能：绘图页的矩形、多边形、圆弧、等距线、轮廓线、样条线，编辑页的填充、缩放、元素分解、组合、分解，以及“约束”页签及其全部约束工具；开启后全部恢复，原有布局与交互不变。开关状态保存在本地，刷新页面或重启应用后仍会保留；切换时工具栏立即按开关状态重排，不残留、不延迟。若关闭时当前正在使用被隐藏的工具，会自动回到“选择”工具；各工具原有的操作逻辑、参数面板与快捷键均不受影响。</p>
         <p><b>脚本</b></p>
         <p>右上角 &lt;/&gt; 打开脚本控制台，每行一条命令。新建：line / circle / arc / point / angle / clear；修改画布内已有图形（序号从 1 开始）：set 序号 参数 值（如 set 1 x2 150）、move 序号 dx dy、del 序号。修改后会立即刷新画布与属性面板，并可通过撤销恢复；参数非法时整条命令不写入。</p>
+        <p><b>CNC 加工</b></p>
+        <p>底部“加工”页签打开 CNC 面板，包含刀具/毛坯、平面铣、轮廓铣、3D 模拟与 G 代码五个分区。加工目标优先使用当前选中的封闭图形，未选中时自动使用画布内全部封闭轮廓（矩形、多边形、圆、闭合轮廓、闭合样条等），面板顶部显示目标数量与包围盒。刀具参数含直径、刃长、刀柄直径、安全高度、进给、下刀进给、主轴转速、刀号与程序号，参数独立保存，不影响绘图参数。</p>
+        <p>平面铣按“区域填充”生成，切削方式可选“行切”或“同心圆弧”：可设步距（%刀径）、行切角度、总切深与每层切深、顺/逆铣、保留区余量（默认 0.1mm）以及垂直 / 斜线 / 圆弧进退刀；区域会自动按刀具半径内缩，避免刀心越界过切，圆弧走刀输出 G02 / G03。支持颜色规则识别加工区域：网格填充图形为整体作业范围，绿色为允许切削区，红色线框包围的为加工保留区（刀心避让并留余量），黄色线段为必须执行的强制切削路径；未绘制颜色图元时按全部闭合轮廓加工。轮廓铣按“刀具半径 + 轮廓偏移量”生成外轮廓与孔轮廓路线，支持总切深、每层切深、顺/逆铣与圆弧进退刀，外轮廓向外偏置、孔轮廓向孔内偏置，确保刀具不切入工件。</p>
+        <p>生成后自动校验：总切深超过刃长、刀柄直径大于刀具直径且深于刃长、快速移动低于安全高度、刀心超出毛坯或切入孔内、刀心进入红色保留区（含保留余量）、刀心距边界小于刀具半径（过切）、进给或转速非法等会列为 error 并禁止导出；步距或每层切深大于刀具直径列为 warn。所有网格线填充区域均强制生成刀路：宽度小于刀具直径的窄区自动沿中心线补刀并给出警告，黄色强制路径位于作业范围外时毛坯自动扩展，不会出现网格区域无刀路。模拟页签提供“3D 模拟”与“2D 刀路”两种视图：3D 用 2.5D 高度图真实降低被切削区域高度；2D 俯视显示完整刀路轨迹、作业范围 / 允许区 / 保留区与走刀过程，并实时标出碰撞风险点（进入保留区、过切、越界）。两种视图均支持播放 / 暂停、1×~8× 快进、拖动进度与重置，刀具仅以与当前刀具直径一致的圆形显示。G 代码按 FANUC 标准输出程序头、安全指令、加工指令与程序尾，坐标以毛坯左下角为 G54 原点，可下载 UTF-8 无 BOM 的 .nc 文件或复制内容。</p>
         <p><b>导入 / 导出</b></p>
         <p>菜单“导出 TXT”会先弹出内容预览，文件为 UTF-8 无 BOM 的纯文本（.txt），内容按字段分行缩进，可直接用手机自带文本编辑器打开查看；点“复制内容”可保存到备忘录 / 文件传输助手，或点“下载文件”保存到浏览器下载目录。手机浏览器（如 QQ 浏览器）有时会把文件存放在自身“下载管理”或私有目录中，文件管理里不易找到；此时用复制内容的方式最稳妥。导入时在菜单中选择“导入 TXT / JSON”并选中文件即可恢复图形，同时兼容此前导出的 .json 文件。</p>
       </div>
@@ -252,6 +356,9 @@
 <script src="js/tools.js"></script>
 <script src="js/render.js"></script>
 <script src="js/help-meta.js"></script>
+<script src="js/cnc-core.js"></script>
+<script src="js/cnc-sim.js"></script>
+<script src="js/cnc-ui.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

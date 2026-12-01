@@ -3948,7 +3948,7 @@
             const meta = global.CAD_HELP_META || {};
             assert(map && typeof map === 'object', '应存在功能说明映射');
             const titles = Object.keys(meta);
-            assert(titles.length === 37, '功能说明主题应为 37 项，实际 ' + titles.length);
+            assert(titles.length === 38, '功能说明主题应为 38 项，实际 ' + titles.length);
             const tools = global.CADTools.list;
             assert(tools.length > 40, '工具数量应覆盖全部模块，实际 ' + tools.length);
             const missing = [];
@@ -4615,6 +4615,21 @@
             assert(g2.lines > g1.lines, '减小网格大小应增加网格线数量');
             const circleGrid = render({ type: 'circle', c: { x: 0, y: 0 }, r: 50, fill: 'grid', gridSize: 12, gridWidth: 1 });
             assert(circleGrid.lines > 0 && circleGrid.clips === 1, '圆等其他图形仍按原逻辑支持填充');
+
+            const sector = global.CADTools.planarLoops([
+              line(0, 0, 0, 40), line(0, 0, 40, 0), arc(0, 0, 40, 0, Math.PI / 2)
+            ])[0];
+            const sectorGrid = render({ type: 'region', loops: [sector.pts], fill: 'grid', gridSize: 5, gridWidth: 1 });
+            const visible = { pos: 0, neg: 0 };
+            sectorGrid.segs.forEach(function (s) {
+              const fam = (s[1].x - s[0].x) * (s[1].y - s[0].y) > 0 ? 'pos' : 'neg';
+              for (let i = 0; i <= 30; i++) {
+                const t = i / 30;
+                const q = { x: s[0].x + (s[1].x - s[0].x) * t, y: s[0].y + (s[1].y - s[0].y) * t };
+                if (global.CADCNC.pointInPoly(q, sector.pts)) { visible[fam]++; break; }
+              }
+            });
+            assert(visible.pos >= 5 && visible.neg >= 5, '扇形内两组网格线都应完整可见，实际 ' + JSON.stringify(visible));
           }
         },
         {
@@ -4767,6 +4782,22 @@
             near(region.area, Math.PI * 100, 3, '圆面积采样误差应受控');
             app.model.add(arc(40, 0, 10, 0, Math.PI / 2));
             assert(!t._detectRegion({ x: 40, y: 0 }), '开放圆弧不应误判为封闭');
+          }
+        },
+        {
+          name: '智能填充：端点间隙跨容差分格仍闭合，明显断口保持开放',
+          run: function () {
+            function loopsWithGap(gap) {
+              return global.CADTools.planarLoops([
+                line(0, 0, 10, 10),
+                line(10, 10, 20, 0),
+                line(20, 0, gap, 0)
+              ]);
+            }
+            assert(loopsWithGap(4e-7).length === 1, '同分格亚微米间隙应闭合');
+            assert(loopsWithGap(5.001e-7).length === 1, '跨分格亚微米间隙也应闭合');
+            assert(loopsWithGap(8e-7).length === 1, '1e-6 内容差间隙应闭合');
+            assert(loopsWithGap(1e-3).length === 0, '明显断口不应闭合');
           }
         },
         {
@@ -5039,6 +5070,511 @@
                 else localStorage.setItem(key, saved);
               } catch (e) {}
             }
+          }
+        }
+      ]
+    },
+    {
+      name: 'CNC 加工',
+      cases: [
+        {
+          name: '闭合区域与孔洞识别',
+          run: function () {
+            const C = global.CADCNC;
+            assert(C && C.buildJob, '应加载 CNC 核心模块');
+            const job = C.buildJob([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40 },
+              { type: 'circle', c: { x: 30, y: 20 }, r: 6 }
+            ], C.mergeParams(null), {});
+            assert(job.regions.length === 1, '应识别 1 个外区域，实际 ' + job.regions.length);
+            assert(job.regions[0].holes.length === 1, '应识别 1 个孔洞');
+          }
+        },
+        {
+          name: '平面铣：刀心内缩、不退刀孔内、步距可配置',
+          run: function () {
+            const C = global.CADCNC;
+            const job = C.buildJob([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40 },
+              { type: 'circle', c: { x: 30, y: 20 }, r: 6 }
+            ], C.mergeParams(null), {});
+            const reg = job.regions[0];
+            const face = job.paths.filter(function (p) { return p.kind === 'face'; })[0];
+            assert(face && face.moves.length > 0, '应生成平面铣刀路');
+            const pts = C.samplePath(face, 1);
+            assert(pts.length > 0, '平面铣刀路应有采样点');
+            pts.forEach(function (sp) {
+              assert(C.pointInPoly(sp, reg.outer), '刀心应在区域外轮廓内');
+              assert(C.distToLoop(sp, reg.outer) > 3 - 0.25, '刀心应内缩一个刀具半径');
+              assert(!C.pointInPoly(sp, reg.holes[0]), '刀心不应进入孔洞');
+            });
+          }
+        },
+        {
+          name: '轮廓铣：偏置距离、分层与圆弧进退刀',
+          run: function () {
+            const C = global.CADCNC;
+            const p = C.mergeParams(null);
+            p.face.on = false;
+            p.contour.depth = 5;
+            p.contour.ap = 1;
+            const job = C.buildJob([{ type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40 }], p, {});
+            const contour = job.paths.filter(function (x) { return x.kind === 'contour'; })[0];
+            assert(contour, '应生成轮廓铣刀路');
+            let md = Infinity;
+            C.samplePath(contour, 1).forEach(function (sp) {
+              const d = C.distToLoop(sp, job.regions[0].outer);
+              if (d < md) md = d;
+            });
+            near(md, 3, 0.25, '轮廓刀心距外轮廓应为一个刀具半径');
+            const zs = {};
+            contour.moves.forEach(function (m) {
+              if (m.m === 'feed') zs[Math.round(m.z * 1000) / 1000] = true;
+            });
+            const zlist = Object.keys(zs).map(Number).filter(function (z) { return z < 0; }).sort(function (a, b) { return a - b; });
+            assert(zlist.length === 5, '5mm / 1mm 应分 5 层，实际 ' + zlist.length);
+            near(zlist[0], -5, 1e-6, '末层应到 -5mm');
+            assert(contour.moves.some(function (m) { return m.m === 'arcCCW' || m.m === 'arcCW'; }), '应包含圆弧进退刀');
+          }
+        },
+        {
+          name: 'FANUC G 代码：程序头尾、指令与圆弧 I/J',
+          run: function () {
+            const C = global.CADCNC;
+            const job = C.buildJob([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40 },
+              { type: 'circle', c: { x: 30, y: 20 }, r: 6 }
+            ], C.mergeParams(null), {});
+            const g = job.gcode;
+            assert(g.indexOf('%') === 0, '程序应以 % 开头');
+            assert(/O0001/.test(g), '应包含 O 程序号');
+            assert(/G21 G17 G40 G49 G80 G90 G94/.test(g), '应包含标准初始化指令');
+            assert(/T1 M06/.test(g) && /S8000 M03/.test(g), '应包含换刀与主轴指令');
+            assert(/G54/.test(g), '应包含 G54 工件坐标系');
+            assert(/M05/.test(g) && /M30/.test(g), '应包含 M05 / M30');
+            assert(g.trim().slice(-1) === '%', '程序应以 % 结尾');
+            assert(!/NaN|undefined/.test(g), 'G 代码不应包含 NaN / undefined');
+            assert(/G0[23] X[-0-9.]+ Y[-0-9.]+ I[-0-9.]+ J[-0-9.]+/.test(g), '圆弧应输出 I/J');
+          }
+        },
+        {
+          name: '校验：刃长 / 安全高度 / 过切阻止导出',
+          run: function () {
+            const C = global.CADCNC;
+            const rect = { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40 };
+            const p1 = C.mergeParams(null);
+            p1.tool.flute = 1;
+            const j1 = C.buildJob([rect], p1, {});
+            assert(j1.issues.some(function (i) { return i.code === 'flute' && i.level === 'error'; }), '深于刃长应报错');
+            assert(j1.canExport === false, '存在错误时应禁止导出');
+
+            const p2 = C.mergeParams(null);
+            p2.tool.safeZ = -1;
+            const j2 = C.buildJob([rect], p2, {});
+            assert(j2.issues.some(function (i) { return i.code === 'safe'; }), '安全高度非法应报错');
+
+            const p3 = C.mergeParams(null);
+            p3.face.on = false;
+            p3.contour.offset = -4;
+            const j3 = C.buildJob([rect], p3, {});
+            assert(j3.issues.some(function (i) { return i.code === 'overcut'; }), '刀心进入工件应报过切');
+            assert(j3.canExport === false, '过切应禁止导出');
+          }
+        },
+        {
+          name: '高度图模拟：材料去除、孔洞保留与 seek 复位',
+          run: function () {
+            const C = global.CADCNC;
+            const S = global.CADCNCSim;
+            assert(S && S.create, '应加载 CNC 模拟模块');
+            const job = C.buildJob([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40 },
+              { type: 'circle', c: { x: 30, y: 20 }, r: 12 }
+            ], C.mergeParams(null), {});
+            const sim = S.create(job, { maxCell: 32 });
+            S.seek(sim, 1);
+            const cut = S.getHeightAt(sim, 10, 20);
+            assert(cut <= -1.9, '已加工区域应降低到切深，实际 ' + cut);
+            const island = S.getHeightAt(sim, 30, 20);
+            assert(Math.abs(island) < 1e-6, '孔洞中心不应被切削，实际 ' + island);
+            assert(sim.progress > 0.99, 'seek(1) 进度应为 100%');
+            S.seek(sim, 0.5);
+            const half = S.getHeightAt(sim, 10, 20);
+            assert(half <= 0, '中途高度不应高于顶面');
+            S.seek(sim, 0);
+            assert(Math.abs(S.getHeightAt(sim, 10, 20)) < 1e-6, 'seek(0) 应复位毛坯');
+            assert(Math.abs(sim.progress) < 1e-6, 'seek(0) 进度应为 0');
+            sim.playing = true;
+            sim.speed = 1;
+            S.advance(sim, 0.5);
+            assert(sim.progress > 0, '播放（快进）应推进进度');
+            const held = sim.progress;
+            sim.playing = false;
+            S.advance(sim, 0.5);
+            assert(sim.progress === held, '暂停后进度不应继续前进');
+          }
+        },
+        {
+          name: '平面铣：同心圆弧模式输出 G02/G03',
+          run: function () {
+            const C = global.CADCNC;
+            const p = C.mergeParams(null);
+            p.face.mode = 'arc'; p.face.depth = 1; p.face.ap = 1;
+            const job = C.buildJob([{ type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40 }], p, {});
+            const face = job.paths.filter(function (x) { return x.kind === 'face'; })[0];
+            assert(face && face.moves.length > 0, '圆弧模式应生成刀路');
+            assert(face.moves.some(function (m) { return m.m === 'arcCW' || m.m === 'arcCCW'; }), '刀路应含圆弧 move');
+            assert(/G0[23]/.test(job.gcode), 'G 代码应含 G02/G03');
+            assert(!job.issues.some(function (i) { return i.level === 'error'; }), '圆弧模式不应有校验错误');
+          }
+        },
+        {
+          name: '同心圆弧：扇形外侧完整覆盖、不越界且显示设计轮廓',
+          run: function () {
+            const C = global.CADCNC;
+            const S = global.CADCNCSim;
+            const p = C.mergeParams(null);
+            p.face.mode = 'arc'; p.face.depth = 1; p.face.ap = 1; p.contour.on = false;
+            const job = C.buildJob([
+              line(0, 0, 0, 40), line(0, 0, 40, 0), arc(0, 0, 40, 0, Math.PI / 2)
+            ], p, {});
+            assert(job.regions.length === 1, '应提取一个扇形区域');
+            const reg = job.regions[0];
+            near(Math.abs(Geo.polyArea(reg.outer)), Math.PI * 40 * 40 / 4, 5, '扇形边界面积');
+            const face = job.paths.filter(function (x) { return x.kind === 'face'; })[0];
+            assert(face && face.moves.length > 0, '扇形应生成同心圆弧刀路');
+            const samples = C.samplePath(face, 0.5);
+            assert(samples.every(function (q) { return C.pointInPoly(q, reg.outer); }), '所有刀路采样点都应位于扇形内');
+
+            let checked = 0, maxNearest = 0;
+            for (let y = 4; y <= 36; y += 2) {
+              for (let x = 4; x <= 36; x += 2) {
+                const q = { x: x, y: y };
+                if (!C.pointInPoly(q, reg.outer) || C.distToLoop(q, reg.outer) < 3.5) continue;
+                let best = Infinity;
+                samples.forEach(function (sp) { best = Math.min(best, Geo.dist(q, sp)); });
+                checked++;
+                maxNearest = Math.max(maxNearest, best);
+              }
+            }
+            assert(checked >= 150, '覆盖检查应包含足够内部点');
+            assert(maxNearest <= 1.85, '扇形内部不应存在漏加工点，最大刀路距离 ' + maxNearest);
+            const outer = { x: 26.16, y: 26.16 };
+            let outerNearest = Infinity;
+            samples.forEach(function (sp) { outerNearest = Math.min(outerNearest, Geo.dist(outer, sp)); });
+            assert(outerNearest < 2.1, '外侧圆弧附近也应有刀路');
+
+            const sim = S.create(job, { maxCell: 32 });
+            assert(sim.collisions.count === 0, '完整覆盖不应引入碰撞或越界');
+            const noop = function () {};
+            let closed = 0;
+            const ctx = {
+              clearRect: noop, fillRect: noop, beginPath: noop, moveTo: noop, lineTo: noop,
+              closePath: function () { closed++; }, fill: noop, stroke: noop, strokeRect: noop,
+              arc: noop, fillText: noop, setLineDash: noop
+            };
+            sim.mode = '2d';
+            S.render2D(sim, ctx, 240, 180);
+            assert(closed >= 1, '无颜色规则时也应绘制原始设计区域轮廓');
+          }
+        },
+        {
+          name: '刀路优化：同心圆弧无斜穿空走、相邻圈反向衔接',
+          run: function () {
+            const C = global.CADCNC;
+            const p = C.mergeParams(null);
+            p.face.mode = 'arc'; p.face.depth = 1; p.face.ap = 1; p.contour.on = false;
+            const job = C.buildJob([
+              line(0, 0, 0, 40), line(0, 0, 40, 0), arc(0, 0, 40, 0, Math.PI / 2)
+            ], p, {});
+            const face = job.paths.filter(function (x) { return x.kind === 'face'; })[0];
+            assert(face, '应生成平面铣路径');
+
+            const cutSegs = [], linkSegs = [];
+            let prev = null;
+            const dirs = {};
+            face.moves.forEach(function (mv) {
+              if (prev && Geo.dist(prev, mv) > 1e-9) {
+                if (mv.m === 'arcCW' || mv.m === 'arcCCW') {
+                  dirs[mv.m] = (dirs[mv.m] || 0) + 1;
+                  let p0 = prev;
+                  C.moveSamples(prev, mv, 1).forEach(function (q) {
+                    cutSegs.push({ a: p0, b: { x: q.x, y: q.y } });
+                    p0 = { x: q.x, y: q.y };
+                  });
+                } else if (mv.m === 'rapid' || (prev.m === 'arcCW' || prev.m === 'arcCCW')) {
+                  linkSegs.push({ a: prev, b: mv });
+                }
+              }
+              prev = mv;
+            });
+            assert(Object.keys(dirs).length === 2, '相邻圈应反向衔接，同时出现 G02 与 G03');
+
+            function cr(o, a, b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); }
+            let cross = 0;
+            linkSegs.forEach(function (L) {
+              cutSegs.forEach(function (S) {
+                if (cr(S.a, S.b, L.a) * cr(S.a, S.b, L.b) < -1e-9 &&
+                  cr(L.a, L.b, S.a) * cr(L.a, L.b, S.b) < -1e-9) cross++;
+              });
+            });
+            assert(cross === 0, '连接线不应斜穿已加工圆弧，实际 ' + cross + ' 处');
+
+            const reg = job.regions[0];
+            linkSegs.forEach(function (L) {
+              if (Math.max(L.a.z, L.b.z) > p.tool.safeZ - 1e-6) return;
+              for (let i = 0; i <= 10; i++) {
+                const t = i / 10;
+                const q = { x: L.a.x + (L.b.x - L.a.x) * t, y: L.a.y + (L.b.y - L.a.y) * t };
+                assert(C.pointInPoly(q, reg.outer) && C.distToLoop(q, reg.outer) >= p.tool.dia / 2 - 1e-6,
+                  '保持下刀的连接线必须留在刀心允许区内');
+              }
+            });
+            assert(!job.issues.some(function (i) { return i.level === 'error'; }), '优化后不应产生过切或碰撞错误');
+          }
+        },
+        {
+          name: '颜色规则：网格范围、绿色允许、红色避让、黄色强制',
+          run: function () {
+            const C = global.CADCNC;
+            const grid = { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40, fill: 'grid' };
+            const green = { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 18, color: 'green' };
+            const red = { type: 'rect', x1: 20, y1: 10, x2: 40, y2: 30, color: 'red' };
+            const yellow = { type: 'line', p1: { x: 5, y: 35 }, p2: { x: 55, y: 35 }, color: 'yellow' };
+            const p = C.mergeParams(null);
+            p.face.depth = 1; p.face.ap = 1;
+            const job = C.buildJob([grid, green, red, yellow], p, {});
+            assert(job.rules.hasRules === true, '应识别颜色规则');
+            assert(job.rules.keep && job.rules.keep.length === 1, '应识别红色保留区');
+            assert(job.rules.forced && job.rules.forced.length === 1, '应识别黄色强制路径');
+            const face = job.paths.filter(function (x) { return x.kind === 'face'; })[0];
+            const pts = C.samplePath(face, 1);
+            const keepHits = pts.filter(function (pt) { return pt.x > 17.5 && pt.x < 42.5 && pt.y > 7.5 && pt.y < 32.5; });
+            assert(keepHits.length === 0, '刀心不应进入红色保留区，实际 ' + keepHits.length);
+            const upperNormal = pts.filter(function (pt) { return pt.y > 21 && Math.abs(pt.y - 35) > 0.8; });
+            assert(upperNormal.length === 0, '绿色允许区外不应有普通切削，实际 ' + upperNormal.length);
+            const forced = pts.filter(function (pt) { return Math.abs(pt.y - 35) < 0.6 && pt.x > 6 && pt.x < 54; });
+            assert(forced.length > 0, '黄色强制路径应被切削');
+          }
+        },
+        {
+          name: '保留区余量：默认 0.1、可配置，避让外扩 = 刀半径 + 余量',
+          run: function () {
+            const C = global.CADCNC;
+            assert(C.mergeParams(null).face.keepAllowance === 0.1, '默认余量应为 0.1');
+            const pa = C.mergeParams({ face: { keepAllowance: 0.5 } });
+            assert(pa.face.keepAllowance === 0.5, '应可配置余量');
+            const grid = { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40, fill: 'grid' };
+            const red = { type: 'rect', x1: 20, y1: 10, x2: 40, y2: 30, color: 'red' };
+            const p = C.mergeParams(null);
+            p.face.depth = 1; p.face.ap = 1; p.face.keepAllowance = 0.5;
+            const job = C.buildJob([grid, red], p, {});
+            const face = job.paths.filter(function (x) { return x.kind === 'face'; })[0];
+            const keep = job.rules.keep[0].outer;
+            let minD = Infinity;
+            C.samplePath(face, 0.8).forEach(function (pt) {
+              const d = C.distToLoop(pt, keep);
+              if (d < minD) minD = d;
+            });
+            assert(minD >= 3 + 0.5 - 0.15, '刀心距保留区应 >= 刀半径+余量，实际 ' + minD.toFixed(3));
+          }
+        },
+        {
+          name: '校验：黄色强制路径穿入保留区报 keep 错误并禁止导出',
+          run: function () {
+            const C = global.CADCNC;
+            const grid = { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40, fill: 'grid' };
+            const red = { type: 'rect', x1: 20, y1: 10, x2: 40, y2: 30, color: 'red' };
+            const yellow = { type: 'line', p1: { x: 5, y: 20 }, p2: { x: 55, y: 20 }, color: 'yellow' };
+            const p = C.mergeParams(null);
+            p.face.depth = 1; p.face.ap = 1;
+            const job = C.buildJob([grid, red, yellow], p, {});
+            assert(job.issues.some(function (i) { return i.code === 'keep' && i.level === 'error'; }), '应报 keep 错误');
+            assert(job.canExport === false, 'keep 错误应禁止导出');
+          }
+        },
+        {
+          name: '兼容：无颜色图元时按全部闭合轮廓加工且不启用规则',
+          run: function () {
+            const C = global.CADCNC;
+            const p = C.mergeParams(null);
+            p.contour.on = false; // 仅验证平面铣兼容性，隔离既有轮廓行为
+            const job = C.buildJob([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40 },
+              { type: 'circle', c: { x: 30, y: 20 }, r: 6 }
+            ], p, {});
+            assert(job.rules.hasRules === false, '无颜色图元不应启用规则');
+            assert(!job.rules.keep && !job.rules.allowed, '无保留区与允许区');
+            const face = job.paths.filter(function (x) { return x.kind === 'face'; })[0];
+            assert(face && face.moves.length > 0, '应正常生成平面铣刀路');
+            assert(!job.issues.some(function (i) { return i.level === 'error'; }), '无校验错误');
+          }
+        },
+        {
+          name: '网格区域强制刀路：窄区 / 小于刀具直径也生成路径',
+          run: function () {
+            const C = global.CADCNC;
+            function faceOf(ents) {
+              const p = C.mergeParams(null);
+              p.contour.on = false;
+              const job = C.buildJob(ents, p, {});
+              const face = job.paths.filter(function (x) { return x.kind === 'face'; })[0];
+              return { job: job, face: face };
+            }
+            const thin = faceOf([{ type: 'rect', x1: 0, y1: 0, x2: 60, y2: 2, fill: 'grid' }]);
+            assert(thin.face && thin.face.moves.some(function (m) { return m.m === 'feed'; }), '薄条网格区域必须生成切削路径');
+            assert(!thin.job.issues.some(function (i) { return i.level === 'error'; }), '薄条不应报 error');
+            assert(thin.job.issues.some(function (i) { return i.code === 'narrow'; }), '应提示窄区中心线补刀');
+
+            const small = faceOf([{ type: 'rect', x1: 0, y1: 0, x2: 4, y2: 4, fill: 'grid' }]);
+            assert(small.face && small.face.moves.some(function (m) { return m.m === 'feed'; }), '小网格区域必须生成路径');
+            assert(!small.job.issues.some(function (i) { return i.level === 'error'; }), '小网格不应报过切 error');
+
+            const mixed = faceOf([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40, fill: 'grid' },
+              { type: 'rect', x1: 70, y1: 0, x2: 130, y2: 2, fill: 'grid' }
+            ]);
+            assert(mixed.job.regions.length >= 2, '应识别两个网格区域');
+            assert(mixed.face && mixed.face.moves.length > 0, '混合网格应生成刀路');
+            assert(!mixed.job.issues.some(function (i) { return i.level === 'error'; }), '混合网格不应报 error');
+          }
+        },
+        {
+          name: '强制路径在作业范围外：毛坯覆盖且不误报越界 / 过切',
+          run: function () {
+            const C = global.CADCNC;
+            const p = C.mergeParams(null);
+            p.contour.on = false;
+            const job = C.buildJob([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40, fill: 'grid' },
+              { type: 'line', p1: { x: -20, y: -20 }, p2: { x: 80, y: 60 }, color: 'yellow' }
+            ], p, {});
+            assert(!job.issues.some(function (i) { return i.code === 'bounds'; }), '不应报越界');
+            assert(!job.issues.some(function (i) { return i.code === 'overcut'; }), '强制路径不应报过切');
+            assert(job.canExport === true, '应允许导出');
+            assert(job.stock.x1 <= -20 && job.stock.y1 <= -20 && job.stock.x2 >= 80 && job.stock.y2 >= 60,
+              '毛坯应覆盖强制路径范围');
+          }
+        },
+        {
+          name: '闭合误报：部分绿色边界可由画布上下文补全',
+          run: function () {
+            const C = global.CADCNC;
+            const green = [
+              { type: 'line', p1: { x: 0, y: 0 }, p2: { x: 0, y: 40 }, color: 'green' },
+              { type: 'line', p1: { x: 0, y: 0 }, p2: { x: 40, y: 0 }, color: 'green' }
+            ];
+            const arcEnt = arc(0, 0, 40, 0, Math.PI / 2);
+            const all = green.concat([arcEnt]);
+            const filled = global.CADTools.planarLoops(all);
+            assert(filled.length === 1, '完整扇形应可智能填充');
+            const region = { type: 'region', loops: [filled[0].pts], fill: 'grid' };
+            const p = C.mergeParams(null);
+            p.face.on = false; p.contour.on = false;
+            const partial = C.buildJob(green, p, { contextEntities: all.concat([region]) });
+            assert(partial.regions.length === 1, '仅选两条直边也应复用完整扇形闭合环');
+            assert(partial.rules.allowed && partial.rules.allowed.length === 1, '绿色允许区应映射到同一闭合环');
+            assert(!partial.issues.some(function (i) { return i.code === 'loops'; }), '可填充场景不应再报未闭合');
+
+            const mixed = C.buildJob(all, p, {});
+            assert(mixed.regions.length === 1, '混合颜色的完整边界应识别为闭合区域');
+            assert(!mixed.issues.some(function (i) { return i.code === 'loops'; }), '混合颜色不应产生重复误报');
+
+            const onlyGreen = C.buildJob([{ type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40, color: 'green' }], p, {});
+            assert(onlyGreen.regions.length === 1, '仅绿色闭合图形应直接作为作业范围');
+            assert(!onlyGreen.issues.some(function (i) { return i.code === 'loops'; }), '空默认候选集不应先记警告');
+          }
+        },
+        {
+          name: '闭合边界：重复首末点不制造零长度边',
+          run: function () {
+            const C = global.CADCNC;
+            const p = C.mergeParams(null);
+            p.face.on = false; p.contour.on = false;
+            const job = C.buildJob([{
+              type: 'contour', closed: true, fill: 'grid',
+              pts: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 40 }, { x: 0, y: 40 }, { x: 0, y: 0 }]
+            }], p, {});
+            assert(job.regions.length === 1, '重复点闭合轮廓应提取 1 个区域');
+            assert(job.regions[0].outer.length === 4, '连续重复点与重复首末点应清理');
+            assert(!job.issues.some(function (i) { return i.code === 'loops'; }), '重复点不应触发未闭合报警');
+          }
+        },
+        {
+          name: '开放轮廓检测：开放多段线、退化环与明显断口仍报警',
+          run: function () {
+            const C = global.CADCNC;
+            const p = C.mergeParams(null);
+            p.face.on = false; p.contour.on = false;
+            const openEnts = [
+              { type: 'poly', closed: false, color: 'green', pts: [{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 30 }] },
+              { type: 'spline', closed: false, color: 'green', pts: [{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 30 }] },
+              { type: 'contour', closed: false, color: 'green', pts: [{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 30 }] }
+            ];
+            openEnts.forEach(function (ent) {
+              const job = C.buildJob([ent], p, {});
+              assert(job.regions.length === 0, ent.type + ' 开放轮廓不应被兜底闭合');
+              assert(job.issues.some(function (i) { return i.code === 'loops' && i.level === 'error'; }), ent.type + ' 开放轮廓应保留错误提示');
+            });
+            const gap = C.buildJob([
+              line(0, 0, 10, 10), line(10, 10, 20, 0), line(20, 0, 1e-3, 0)
+            ], p, {});
+            assert(gap.regions.length === 0 && gap.issues.some(function (i) { return i.code === 'loops' && i.level === 'error'; }), '明显留缝应判定开放');
+            [
+              [{ x: 0, y: 0 }, { x: 20, y: 0 }],
+              [{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 40, y: 0 }]
+            ].forEach(function (pts) {
+              const job = C.buildJob([{ type: 'poly', closed: true, color: 'green', pts: pts }], p, {});
+              assert(job.regions.length === 0, '少于 3 点或零面积环不应成为加工区域');
+              assert(job.issues.some(function (i) { return i.code === 'loops' && i.level === 'error'; }), '退化轮廓应保留错误提示');
+            });
+
+            const validWithOpenGreen = C.buildJob([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40, fill: 'grid' },
+              { type: 'line', p1: { x: 80, y: 0 }, p2: { x: 100, y: 0 }, color: 'green' }
+            ], p, {});
+            assert(validWithOpenGreen.regions.length === 1, '独立有效网格区域仍应保留');
+            assert(validWithOpenGreen.rules.allowed.length === 0, '独立开放绿线不应映射为允许区');
+            assert(validWithOpenGreen.issues.some(function (i) { return i.code === 'loops' && /绿色允许区/.test(i.msg); }), '有效网格旁的开放绿线仍应警告');
+          }
+        },
+        {
+          name: '2D 刀路模拟：碰撞检测、渲染与播放控制',
+          run: function () {
+            const C = global.CADCNC;
+            const S = global.CADCNCSim;
+            assert(S && S.render2D && S.detectCollisions, '应加载 2D 模拟接口');
+            const p = C.mergeParams(null);
+            p.face.depth = 1; p.face.ap = 1;
+            const job = C.buildJob([
+              { type: 'rect', x1: 0, y1: 0, x2: 60, y2: 40, fill: 'grid' },
+              { type: 'rect', x1: 20, y1: 10, x2: 40, y2: 30, color: 'red' },
+              { type: 'line', p1: { x: 5, y: 20 }, p2: { x: 55, y: 20 }, color: 'yellow' }
+            ], p, {});
+            const sim = S.create(job, { maxCell: 48 });
+            assert(sim.mode === '3d', '默认 3D 模式');
+            assert(sim.collisions && sim.collisions.count > 0, '应检测到碰撞风险点');
+            assert(sim.collisions.keep > 0, '应识别进入保留区的风险点');
+            const cv = document.createElement('canvas');
+            cv.width = 240; cv.height = 180;
+            const ctx = cv.getContext('2d');
+            sim.mode = '2d';
+            S.render2D(sim, ctx, 240, 180);
+            sim.mode = '3d';
+            S.render(sim, ctx, 240, 180);
+            sim.mode = '2d';
+            sim.playing = true; sim.speed = 4;
+            S.advance(sim, 0.2);
+            assert(sim.progress > 0, '播放应推进进度');
+            S.seek(sim, 0.5);
+            assert(Math.abs(sim.progress - 0.5) < 0.02, '拖动进度条应定位到 50%');
+            S.seek(sim, 0);
+            assert(sim.progress === 0, '拖动到起点应复位');
+            sim.playing = true; sim.speed = 8;
+            S.advance(sim, 1.0);
+            assert(sim.progress > 0, '快进 8× 应继续推进');
+            S.reset(sim);
+            assert(sim.progress === 0 && sim.cursor === 0, '重置应回到起点');
           }
         }
       ]
